@@ -18,7 +18,7 @@ DEFAULT_STACK_LANGUAGES: dict[str, float] = {
     "javascript": 0.15,
     "rust": 0.08,
     "c": 0.05,
-    "cpp": 0.04,
+    "c++": 0.04,
     "shell": 0.03,
 }
 
@@ -42,16 +42,20 @@ def stream_the_stack_smol_xl(
     for lang, limit in languages.items():
         if limit <= 0:
             continue
-        ds = load_dataset(dataset_name, data_dir=f"data/{lang}", split="train", streaming=True)
-        count = 0
-        for row in ds:
-            text = row.get("content") or ""
-            if not is_high_quality_code(text):
-                continue
-            yield text
-            count += 1
-            if count >= limit:
-                break
+        try:
+            ds = load_dataset(dataset_name, data_dir=f"data/{lang}", split="train", streaming=True)
+            count = 0
+            for row in ds:
+                text = row.get("content") or ""
+                if not is_high_quality_code(text):
+                    continue
+                yield text
+                count += 1
+                if count >= limit:
+                    break
+        except Exception as exc:
+            print(f"    -> Aviso: pulando linguagem '{lang}' em {dataset_name}: {exc}")
+            continue
 
 
 def convert_commitpack_to_pretrain_text(row: dict[str, Any]) -> str | None:
