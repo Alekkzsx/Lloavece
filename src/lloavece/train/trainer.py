@@ -172,7 +172,7 @@ def train_model(
             avg = running_loss / (1 if step == start_step else train_cfg.log_every)
             if step != start_step:
                 running_loss = 0.0
-            print(f"[Lloavece] step {step + 1}/{train_cfg.max_steps} | loss={avg:.4f} | lr={lr:.2e}")
+            print(f"[Lloavece] step {step + 1}/{train_cfg.max_steps} | loss={avg:.4f} | lr={lr:.2e}", flush=True)
 
         if (step + 1) % train_cfg.save_every == 0:
             save_checkpoint(last_ckpt, model, optimizer, step + 1, step_loss)

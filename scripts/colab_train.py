@@ -37,6 +37,7 @@ def main() -> None:
     parser.add_argument("--anneal-seq-len", type=int, default=2048, help="Use 4096 em A100 para estender contexto")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--grad-accum", type=int, default=4)
+    parser.add_argument("--save-every", type=int, default=10)
     args = parser.parse_args()
 
     drive = Path(args.drive_dir)
@@ -91,7 +92,8 @@ def main() -> None:
             batch_size=args.batch_size,
             grad_accum_steps=args.grad_accum,
             max_steps=args.pretrain_steps,
-            save_every=500,
+            save_every=args.save_every,
+            log_every=10,
             lr_schedule="wsd",
         ),
         resume_from=latest_pre if latest_pre.exists() else None,
@@ -119,7 +121,8 @@ def main() -> None:
                 min_lr=1e-5,
                 warmup_steps=50,
                 max_steps=args.anneal_steps,
-                save_every=250,
+                save_every=args.save_every,
+                log_every=10,
                 lr_schedule="cosine",
             ),
             resume_from=latest_anneal if latest_anneal.exists() else None,
@@ -143,7 +146,8 @@ def main() -> None:
                 min_lr=5e-6,
                 max_steps=args.sft_steps,
                 warmup_steps=50,
-                save_every=250,
+                save_every=args.save_every,
+                log_every=10,
                 lr_schedule="cosine",
             ),
             resume_from=latest_sft if latest_sft.exists() else None,
