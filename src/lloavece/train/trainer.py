@@ -1,0 +1,189 @@
+"""Loop de treinamento da Lloavece (CPU local ou CUDA T4/A100 no Colab)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from pathlib import Path
+
+import torch
+from torch.utils.data import DataLoader, Dataset
+
+from lloavece.model.config import LloaveceConfig
+from lloavece.model.transformer import LloaveceModel
+
+
+@dataclass
+class TrainConfig:
+    output_dir: str = "checkpoints/lloavece"
+    batch_size: int = 8
+    grad_accum_steps: int = 4
+    learning_rate: float = 3e-4
+    min_lr: float = 3e-5
+    weight_decay: float = 0.1
+    warmup_steps: int = 100
+    max_steps: int = 1000
+    save_every: int = 250
+    log_every: int = 20
+    grad_clip: float = 1.0
+    dtype: str = "auto"  # "auto", "bf16", "fp16", "fp32"
+    lr_schedule: str = "wsd"  # "wsd" (Warmup-Stable-Decay) ou "cosine"
+    z_loss_weight: float = 1e-4
+    num_workers: int = 0
+
+
+def _resolve_device_and_dtype(dtype_pref: str) -> tuple[torch.device, torch.dtype]:
+    if torch.cuda.is_available():
+        device = torch.device("cuda")
+        if dtype_pref == "bf16" or (dtype_pref == "auto" and torch.cuda.is_bf16_supported()):
+            return device, torch.bfloat16
+        if dtype_pref in ("fp16", "auto"):
+            return device, torch.float16
+        return device, torch.float32
+    return torch.device("cpu"), torch.float32
+
+
+def _compute_lr(step: int, cfg: TrainConfig) -> float:
+    if step < cfg.warmup_steps:
+        return cfg.learning_rate * (step + 1) / max(1, cfg.warmup_steps)
+    if step >= cfg.max_steps:
+        return cfg.min_lr
+
+    if cfg.lr_schedule == "wsd":
+        decay_steps = max(1, int(0.15 * cfg.max_steps))
+        stable_end = max(cfg.warmup_steps, cfg.max_steps - decay_steps)
+        if step < stable_end:
+            return cfg.learning_rate
+        progress = (step - stable_end) / max(1, cfg.max_steps - stable_end)
+        coeff = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return cfg.min_lr + coeff * (cfg.learning_rate - cfg.min_lr)
+
+    progress = (step - cfg.warmup_steps) / max(1, cfg.max_steps - cfg.warmup_steps)
+    coeff = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return cfg.min_lr + coeff * (cfg.learning_rate - cfg.min_lr)
+
+
+def save_checkpoint(
+    path: Path,
+    model: LloaveceModel,
+    optimizer: torch.optim.Optimizer,
+    step: int,
+    loss: float,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {
+            "step": step,
+            "loss": loss,
+            "model_config": model.config.to_dict(),
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+        },
+        path,
+    )
+
+
+def train_model(
+    model: LloaveceModel,
+    dataset: Dataset,
+    train_cfg: TrainConfig,
+    resume_from: str | Path | None = None,
+) -> Path:
+    """Treina o modelo Lloavece com suporte a retomada automática de checkpoints."""
+    device, amp_dtype = _resolve_device_and_dtype(train_cfg.dtype)
+    model = model.to(device)
+
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=train_cfg.learning_rate,
+        betas=(0.9, 0.95),
+        weight_decay=train_cfg.weight_decay,
+    )
+
+    start_step = 0
+    if resume_from is not None and Path(resume_from).exists():
+        ckpt = torch.load(resume_from, map_location=device, weights_only=False)
+        model.load_state_dict(ckpt["model_state"])
+        optimizer.load_state_dict(ckpt["optimizer_state"])
+        start_step = int(ckpt.get("step", 0))
+
+    use_amp = device.type == "cuda" and amp_dtype in (torch.float16, torch.bfloat16)
+    scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and amp_dtype == torch.float16))
+
+    loader = DataLoader(
+        dataset,
+        batch_size=train_cfg.batch_size,
+        shuffle=True,
+        drop_last=len(dataset) >= train_cfg.batch_size,
+        num_workers=train_cfg.num_workers,
+    )
+    if len(loader) == 0:
+        raise ValueError("Dataset vazio para treinamento.")
+
+    out_dir = Path(train_cfg.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    model.train()
+
+    data_iter = iter(loader)
+    running_loss = 0.0
+    last_ckpt = out_dir / "latest.pt"
+
+    for step in range(start_step, train_cfg.max_steps):
+        lr = _compute_lr(step, train_cfg)
+        for group in optimizer.param_groups:
+            group["lr"] = lr
+
+        optimizer.zero_grad(set_to_none=True)
+        step_loss = 0.0
+
+        for _ in range(train_cfg.grad_accum_steps):
+            try:
+                x, y = next(data_iter)
+            except StopIteration:
+                data_iter = iter(loader)
+                x, y = next(data_iter)
+
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+
+            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                logits, loss, _ = model(x, targets=y)
+                assert loss is not None
+                if train_cfg.z_loss_weight > 0:
+                    z_loss = train_cfg.z_loss_weight * torch.logsumexp(logits.float(), dim=-1).pow(2).mean()
+                    loss = loss + z_loss
+                scaled_loss = loss / train_cfg.grad_accum_steps
+
+            scaler.scale(scaled_loss).backward()
+            step_loss += float(loss.item()) / train_cfg.grad_accum_steps
+
+        if train_cfg.grad_clip > 0:
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg.grad_clip)
+
+        scaler.step(optimizer)
+        scaler.update()
+
+        running_loss += step_loss
+        if (step + 1) % train_cfg.log_every == 0 or step == start_step:
+            avg = running_loss / (1 if step == start_step else train_cfg.log_every)
+            if step != start_step:
+                running_loss = 0.0
+            print(f"[Lloavece] step {step + 1}/{train_cfg.max_steps} | loss={avg:.4f} | lr={lr:.2e}")
+
+        if (step + 1) % train_cfg.save_every == 0:
+            save_checkpoint(last_ckpt, model, optimizer, step + 1, step_loss)
+
+    final_ckpt = out_dir / "final.pt"
+    save_checkpoint(final_ckpt, model, optimizer, train_cfg.max_steps, step_loss)
+    save_checkpoint(last_ckpt, model, optimizer, train_cfg.max_steps, step_loss)
+    return final_ckpt
+
+
+def load_model_from_checkpoint(ckpt_path: str | Path, device: str = "cpu") -> LloaveceModel:
+    """Carrega um LloaveceModel a partir de um checkpoint .pt."""
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    cfg = LloaveceConfig(**ckpt["model_config"])
+    model = LloaveceModel(cfg)
+    model.load_state_dict(ckpt["model_state"])
+    return model
