@@ -97,13 +97,18 @@ def main() -> None:
             for lang, weight in DEFAULT_STACK_LANGUAGES.items()
         }
         written_base = 0
-        with base_jsonl.open("w", encoding="utf-8") as f:
-            for code in stream_the_stack_smol_xl(lang_counts):
-                if not dedup.is_unique(code):
-                    continue
-                f.write(json.dumps({"text": code}, ensure_ascii=False) + "\n")
-                written_base += 1
-        print(f"    -> pretrain_base.jsonl: {written_base:,} arquivos únicos")
+        try:
+            with base_jsonl.open("w", encoding="utf-8") as f:
+                for code in stream_the_stack_smol_xl(lang_counts):
+                    if not dedup.is_unique(code):
+                        continue
+                    f.write(json.dumps({"text": code}, ensure_ascii=False) + "\n")
+                    written_base += 1
+            print(f"    -> pretrain_base.jsonl: {written_base:,} arquivos únicos")
+        except Exception as exc:
+            print(f"    -> Aviso ao baixar the-stack-smol-xl: {exc}")
+            if written_base == 0 and base_jsonl.exists():
+                base_jsonl.unlink()
     else:
         print(f"[1/3] Pulando pré-treino base (já existe ou --skip-hf).")
 
@@ -130,17 +135,20 @@ def main() -> None:
 
             if not args.skip_hf:
                 print("    -> Adicionando diffs reais do bigcode/commitpackft...")
-                for row in stream_commitpack_diffs(
-                    ["python", "javascript", "typescript", "rust"],
-                    max_per_lang=cfg["commitpack_per_lang"],
-                ):
-                    pre_text = convert_commitpack_to_pretrain_text(row)
-                    if pre_text and dedup.is_unique(pre_text):
-                        f.write(json.dumps({"text": pre_text}, ensure_ascii=False) + "\n")
-                        written_gold += 1
-                    sft_item = convert_commitpack_to_sft(row)
-                    if sft_item is not None and len(commit_sft_rows) < cfg["commitpack_per_lang"] * 2:
-                        commit_sft_rows.append(sft_item)
+                try:
+                    for row in stream_commitpack_diffs(
+                        ["python", "javascript", "typescript", "rust"],
+                        max_per_lang=cfg["commitpack_per_lang"],
+                    ):
+                        pre_text = convert_commitpack_to_pretrain_text(row)
+                        if pre_text and dedup.is_unique(pre_text):
+                            f.write(json.dumps({"text": pre_text}, ensure_ascii=False) + "\n")
+                            written_gold += 1
+                        sft_item = convert_commitpack_to_sft(row)
+                        if sft_item is not None and len(commit_sft_rows) < cfg["commitpack_per_lang"] * 2:
+                            commit_sft_rows.append(sft_item)
+                except Exception as exc:
+                    print(f"    -> Aviso ao baixar commitpackft (seguindo sem ele): {exc}")
 
         print(f"    -> pretrain_gold.jsonl: {written_gold:,} arquivos/diffs únicos")
     else:
@@ -152,15 +160,17 @@ def main() -> None:
         counts: dict[str, int] = {}
 
         if not args.skip_hf:
-            counts["opencodeinstruct_verified"] = export_opencodeinstruct_sft(
-                sft_jsonl, max_samples=cfg["opencodeinstruct"], min_test_score=1.0
-            )
-            counts["magicoder_oss"] = export_magicoder_sft(
-                sft_jsonl, max_samples=cfg["magicoder"]
-            )
-            counts["swesmith_resolved"] = export_swesmith_agent_sft(
-                sft_jsonl, max_samples=cfg["swesmith"]
-            )
+            for key, fn, kwargs in [
+                ("opencodeinstruct_verified", export_opencodeinstruct_sft, {"max_samples": cfg["opencodeinstruct"], "min_test_score": 1.0}),
+                ("magicoder_oss", export_magicoder_sft, {"max_samples": cfg["magicoder"]}),
+                ("swesmith_resolved", export_swesmith_agent_sft, {"max_samples": cfg["swesmith"]}),
+            ]:
+                try:
+                    counts[key] = fn(sft_jsonl, **kwargs)
+                    print(f"    -> {key}: {counts[key]:,} amostras")
+                except Exception as exc:
+                    print(f"    -> Aviso ao baixar {key} (seguindo sem ele): {exc}")
+                    counts[key] = 0
 
         if commit_sft_rows:
             with sft_jsonl.open("a", encoding="utf-8") as f:

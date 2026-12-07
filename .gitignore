@@ -6,7 +6,7 @@ dist/
 build/
 *.egg-info/
 checkpoints/
-data/
+/data/
 models/
 *.pt
 *.bin

@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
+import heapq
 from pathlib import Path
 from typing import Iterable
 
@@ -149,9 +150,9 @@ class CodeTokenizer:
         vocab_size: int = 8192,
         special_tokens: list[str] | None = None,
         min_frequency: int = 2,
-        max_chars: int = 50_000_000,
+        max_chars: int = 8_000_000,
     ) -> "CodeTokenizer":
-        """Treina um tokenizador Byte-Level BPE do zero sobre um corpus de código."""
+        """Treina um tokenizador Byte-Level BPE rápido (índice invertido + heap) sobre código."""
         specials = special_tokens if special_tokens is not None else list(SPECIAL_TOKENS)
         target_merges = vocab_size - 256 - len(specials)
         if target_merges < 0:
@@ -171,17 +172,84 @@ class CodeTokenizer:
                 raw = tuple(chunk.encode("utf-8"))
                 word_freqs[raw] = word_freqs.get(raw, 0) + 1
 
+        # Estruturas incrementais: evita reescanear o vocabulário inteiro a cada merge
+        words: list[list[int]] = []
+        freqs: list[int] = []
+        pair_counts: Counter[tuple[int, int]] = Counter()
+        pair_to_words: dict[tuple[int, int], set[int]] = defaultdict(set)
+
+        for idx, (w_tup, freq) in enumerate(word_freqs.items()):
+            w = list(w_tup)
+            words.append(w)
+            freqs.append(freq)
+            for i in range(len(w) - 1):
+                p = (w[i], w[i + 1])
+                pair_counts[p] += freq
+                pair_to_words[p].add(idx)
+
+        heap: list[tuple[int, tuple[int, int]]] = [(-cnt, p) for p, cnt in pair_counts.items() if cnt >= min_frequency]
+        heapq.heapify(heap)
+
         merges: dict[tuple[int, int], int] = {}
         for step in range(target_merges):
-            stats = _get_pair_stats(word_freqs)
-            if not stats:
+            best_pair = None
+            while heap:
+                neg_cnt, cand = heapq.heappop(heap)
+                cur = pair_counts.get(cand, 0)
+                if cur < min_frequency:
+                    continue
+                if -neg_cnt != cur:
+                    continue
+                best_pair = cand
                 break
-            best_pair, freq = stats.most_common(1)[0]
-            if freq < min_frequency:
+
+            if best_pair is None:
                 break
+
+            a, b = best_pair
             new_id = 256 + step
-            word_freqs = _merge_pair(word_freqs, best_pair, new_id)
             merges[best_pair] = new_id
+
+            affected = list(pair_to_words.pop(best_pair, ()))
+            pair_counts[best_pair] = 0
+            dirty_pairs: set[tuple[int, int]] = set()
+
+            for w_idx in affected:
+                w = words[w_idx]
+                if len(w) < 2:
+                    continue
+                freq = freqs[w_idx]
+
+                # Remove contagem antiga apenas desta palavra
+                for i in range(len(w) - 1):
+                    p = (w[i], w[i + 1])
+                    pair_counts[p] -= freq
+                    dirty_pairs.add(p)
+
+                # Aplica o merge na palavra
+                new_w: list[int] = []
+                i = 0
+                n = len(w)
+                while i < n:
+                    if i < n - 1 and w[i] == a and w[i + 1] == b:
+                        new_w.append(new_id)
+                        i += 2
+                    else:
+                        new_w.append(w[i])
+                        i += 1
+                words[w_idx] = new_w
+
+                # Adiciona contagem nova apenas desta palavra
+                for i in range(len(new_w) - 1):
+                    p = (new_w[i], new_w[i + 1])
+                    pair_counts[p] += freq
+                    pair_to_words[p].add(w_idx)
+                    dirty_pairs.add(p)
+
+            for p in dirty_pairs:
+                cnt = pair_counts.get(p, 0)
+                if cnt >= min_frequency:
+                    heapq.heappush(heap, (-cnt, p))
 
         return cls(merges=merges, special_tokens=specials)
 
