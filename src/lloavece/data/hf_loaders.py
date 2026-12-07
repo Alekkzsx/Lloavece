@@ -272,7 +272,7 @@ def export_swesmith_agent_sft(
     max_samples: int = 3_000,
 ) -> int:
     load_dataset = _require_datasets()
-    ds = load_dataset("SWE-bench/SWE-smith-trajectories", split="train", streaming=True)
+    ds = load_dataset("SWE-bench/SWE-smith-trajectories", split="tool", streaming=True)
     out = Path(out_jsonl)
     out.parent.mkdir(parents=True, exist_ok=True)
     written = 0

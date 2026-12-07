@@ -28,7 +28,8 @@ class TrainConfig:
     grad_clip: float = 1.0
     dtype: str = "auto"  # "auto", "bf16", "fp16", "fp32"
     lr_schedule: str = "wsd"  # "wsd" (Warmup-Stable-Decay) ou "cosine"
-    z_loss_weight: float = 1e-4
+    z_loss_weight: float = 0.0
+    gradient_checkpointing: bool = True
     num_workers: int = 0
 
 
@@ -92,6 +93,8 @@ def train_model(
     """Treina o modelo Lloavece com suporte a retomada automática de checkpoints."""
     device, amp_dtype = _resolve_device_and_dtype(train_cfg.dtype)
     model = model.to(device)
+    if train_cfg.gradient_checkpointing and device.type == "cuda":
+        model.gradient_checkpointing = True
 
     optimizer = torch.optim.AdamW(
         model.parameters(),

@@ -14,6 +14,7 @@ from typing import Iterator
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 from lloavece.model.config import LloaveceConfig
 
@@ -184,6 +185,7 @@ class LloaveceModel(nn.Module):
         cos, sin = precompute_rope_freqs(config.head_dim, config.max_seq_len, config.rope_theta)
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
+        self.gradient_checkpointing = False
 
         self.apply(self._init_weights)
 
@@ -202,12 +204,16 @@ class LloaveceModel(nn.Module):
         targets: torch.Tensor | None = None,
         kv_caches: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
         start_pos: int = 0,
+        use_cache: bool | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None, list[tuple[torch.Tensor, torch.Tensor]]]:
         _, seq_len = input_ids.shape
         if start_pos + seq_len > self.config.max_seq_len:
             raise ValueError(
                 f"Sequência ({start_pos + seq_len}) excede max_seq_len ({self.config.max_seq_len})"
             )
+
+        if use_cache is None:
+            use_cache = targets is None
 
         x = self.embed_tokens(input_ids)
         cos = self.rope_cos[start_pos : start_pos + seq_len]
@@ -216,8 +222,16 @@ class LloaveceModel(nn.Module):
         new_caches: list[tuple[torch.Tensor, torch.Tensor]] = []
         for idx, layer in enumerate(self.layers):
             layer_cache = kv_caches[idx] if kv_caches is not None else None
-            x, updated_cache = layer(x, cos, sin, kv_cache=layer_cache)
-            new_caches.append(updated_cache)
+            if self.gradient_checkpointing and self.training and layer_cache is None:
+                def _layer_fn(hidden: torch.Tensor, _layer: TransformerBlock = layer) -> torch.Tensor:
+                    out, _ = _layer(hidden, cos, sin, kv_cache=None)
+                    return out
+
+                x = checkpoint(_layer_fn, x, use_reentrant=False)
+            else:
+                x, updated_cache = layer(x, cos, sin, kv_cache=layer_cache)
+                if use_cache:
+                    new_caches.append(updated_cache)
 
         x = self.norm(x)
         logits = self.lm_head(x)

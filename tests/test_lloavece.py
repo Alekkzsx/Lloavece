@@ -78,7 +78,7 @@ def test_model_qk_norm_and_kv_cache_generation() -> None:
     model = LloaveceModel(cfg)
     x = torch.randint(0, cfg.vocab_size, (2, 16))
     y = torch.randint(0, cfg.vocab_size, (2, 16))
-    logits, loss, caches = model(x, targets=y)
+    logits, loss, caches = model(x, targets=y, use_cache=True)
     assert logits.shape == (2, 16, cfg.vocab_size)
     assert loss is not None and loss.item() > 0
     assert len(caches) == 2
