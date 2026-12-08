@@ -54,12 +54,15 @@ def iter_code_texts(source_dir: str | Path) -> Iterable[str]:
     root = Path(source_dir)
     if root.is_file():
         if root.suffix == ".jsonl":
-            with root.open("r", encoding="utf-8", errors="ignore") as f:
+            with root.open("r", encoding="utf-8", errors="ignore", newline="\n") as f:
                 for line in f:
                     line = line.strip()
                     if not line:
                         continue
-                    obj = json.loads(line)
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
                     text = obj.get("text") or obj.get("code") or obj.get("content") or ""
                     if text:
                         yield text
@@ -73,12 +76,15 @@ def iter_code_texts(source_dir: str | Path) -> Iterable[str]:
         if any(part.startswith(".") or part in {"node_modules", "__pycache__", "target", ".venv"} for part in path.parts):
             continue
         if path.suffix == ".jsonl":
-            with path.open("r", encoding="utf-8", errors="ignore") as f:
+            with path.open("r", encoding="utf-8", errors="ignore", newline="\n") as f:
                 for line in f:
                     line = line.strip()
                     if not line:
                         continue
-                    obj = json.loads(line)
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
                     text = obj.get("text") or obj.get("code") or obj.get("content") or ""
                     if text:
                         yield text
@@ -201,12 +207,15 @@ class SFTDataset(Dataset):
         self.pad_id = tokenizer.pad_token_id
         self.samples: list[tuple[list[int], list[int]]] = []
 
-        with Path(jsonl_path).open("r", encoding="utf-8") as f:
+        with Path(jsonl_path).open("r", encoding="utf-8", errors="ignore", newline="\n") as f:
             for line in f:
                 line = line.strip()
                 if not line:
                     continue
-                obj = json.loads(line)
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
                 messages = obj.get("messages", [])
                 if not messages:
                     continue
