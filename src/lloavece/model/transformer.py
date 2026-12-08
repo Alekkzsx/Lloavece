@@ -222,7 +222,12 @@ class LloaveceModel(nn.Module):
         new_caches: list[tuple[torch.Tensor, torch.Tensor]] = []
         for idx, layer in enumerate(self.layers):
             layer_cache = kv_caches[idx] if kv_caches is not None else None
-            if self.gradient_checkpointing and self.training and layer_cache is None:
+            if (
+                self.gradient_checkpointing
+                and self.training
+                and layer_cache is None
+                and (x.requires_grad or any(p.requires_grad for p in layer.parameters()))
+            ):
                 def _layer_fn(hidden: torch.Tensor, _layer: TransformerBlock = layer) -> torch.Tensor:
                     out, _ = _layer(hidden, cos, sin, kv_cache=None)
                     return out

@@ -154,7 +154,7 @@ def test_end_to_end_wsd_export_engine_sse_and_eval(tmp_path: Path) -> None:
     assert "data: [DONE]" in sse.text
 
     metrics = evaluate_model(engine, max_new_tokens=8, timeout=2)
-    assert metrics["total"] == 4
+    assert metrics["total"] == 10
 
 
 def test_sft_dataset_masks_non_assistant_tokens(tmp_path: Path) -> None:

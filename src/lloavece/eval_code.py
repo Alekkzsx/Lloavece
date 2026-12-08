@@ -38,6 +38,36 @@ DEFAULT_EVAL_TASKS: list[CodeEvalTask] = [
         prompt="def binary_search(arr: list[int], target: int) -> int:\n    \"\"\"Retorna o índice de target em arr ordenado, ou -1 se não existir.\"\"\"\n",
         tests="assert binary_search([1, 3, 5, 7, 9], 7) == 3\nassert binary_search([1, 3, 5], 2) == -1\nassert binary_search([], 1) == -1\n",
     ),
+    CodeEvalTask(
+        name="merge_intervals",
+        prompt="def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:\n    \"\"\"Mescla intervalos sobrepostos e retorna lista ordenada.\"\"\"\n",
+        tests="assert merge_intervals([[1, 3], [2, 6], [8, 10], [15, 18]]) == [[1, 6], [8, 10], [15, 18]]\nassert merge_intervals([[1, 4], [4, 5]]) == [[1, 5]]\nassert merge_intervals([]) == []\n",
+    ),
+    CodeEvalTask(
+        name="is_safe_subpath",
+        prompt="from pathlib import Path\n\ndef is_safe_subpath(base: str, user_path: str) -> bool:\n    \"\"\"Retorna True somente se user_path permanecer dentro de base (previne Path Traversal).\"\"\"\n",
+        tests="assert is_safe_subpath('/app/data', 'reports/a.txt') is True\nassert is_safe_subpath('/app/data', '../etc/passwd') is False\nassert is_safe_subpath('/app/data', '/etc/passwd') is False\n",
+    ),
+    CodeEvalTask(
+        name="two_sum",
+        prompt="def two_sum(nums: list[int], target: int) -> tuple[int, int] | None:\n    \"\"\"Retorna um par de índices (i, j) com i < j tal que nums[i] + nums[j] == target, ou None.\"\"\"\n",
+        tests="assert two_sum([2, 7, 11, 15], 9) == (0, 1)\nassert two_sum([3, 2, 4], 6) == (1, 2)\nassert two_sum([1, 2, 3], 99) is None\n",
+    ),
+    CodeEvalTask(
+        name="flatten_dict",
+        prompt="def flatten_dict(d: dict, prefix: str = '') -> dict:\n    \"\"\"Achata dicionários aninhados usando '.' como separador de chaves.\"\"\"\n",
+        tests="assert flatten_dict({'a': 1, 'b': {'c': 2, 'd': {'e': 3}}}) == {'a': 1, 'b.c': 2, 'b.d.e': 3}\nassert flatten_dict({}) == {}\n",
+    ),
+    CodeEvalTask(
+        name="valid_brackets",
+        prompt="def valid_brackets(s: str) -> bool:\n    \"\"\"Verifica se os colchetes/parênteses/chaves (), [], {} estão balanceados.\"\"\"\n",
+        tests="assert valid_brackets('({[]})') is True\nassert valid_brackets('([)]') is False\nassert valid_brackets('(((') is False\nassert valid_brackets('') is True\n",
+    ),
+    CodeEvalTask(
+        name="top_k_frequent",
+        prompt="def top_k_frequent(items: list[str], k: int) -> list[str]:\n    \"\"\"Retorna os k itens mais frequentes em ordem decrescente de frequência (desempate alfabético).\"\"\"\n",
+        tests="assert top_k_frequent(['b', 'a', 'b', 'c', 'a', 'b'], 2) == ['b', 'a']\nassert top_k_frequent(['x', 'a'], 2) == ['a', 'x']\n",
+    ),
 ]
 
 _CODE_BLOCK_RE = re.compile(r"```(?:python)?\s*(.*?)```", re.DOTALL)

@@ -30,6 +30,8 @@ class TrainConfig:
     lr_schedule: str = "wsd"  # "wsd" (Warmup-Stable-Decay) ou "cosine"
     z_loss_weight: float = 0.0
     gradient_checkpointing: bool = True
+    freeze_layer_indices: tuple[int, ...] = ()
+    freeze_embeddings: bool = False
     num_workers: int = 0
 
 
@@ -89,15 +91,38 @@ def train_model(
     dataset: Dataset,
     train_cfg: TrainConfig,
     resume_from: str | Path | None = None,
+    init_weights_from: str | Path | None = None,
 ) -> Path:
-    """Treina o modelo Lloavece com suporte a retomada automática de checkpoints."""
+    """Treina o modelo Lloavece com suporte a retomada automática e congelamento seletivo."""
     device, amp_dtype = _resolve_device_and_dtype(train_cfg.dtype)
     model = model.to(device)
     if train_cfg.gradient_checkpointing and device.type == "cuda":
         model.gradient_checkpointing = True
 
+    if init_weights_from is not None and Path(init_weights_from).exists():
+        init_ckpt = torch.load(init_weights_from, map_location=device, weights_only=False)
+        model.load_state_dict(init_ckpt["model_state"])
+
+    # Congelamento seletivo (Block Expansion warmup): preserva camadas originais intactas
+    for p in model.parameters():
+        p.requires_grad = True
+    if train_cfg.freeze_embeddings:
+        for p in model.embed_tokens.parameters():
+            p.requires_grad = False
+        if not model.config.tie_word_embeddings:
+            for p in model.lm_head.parameters():
+                p.requires_grad = False
+    for idx in train_cfg.freeze_layer_indices:
+        if 0 <= idx < len(model.layers):
+            for p in model.layers[idx].parameters():
+                p.requires_grad = False
+
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    if not trainable_params:
+        raise ValueError("Nenhum parâmetro treinável disponível após congelamento.")
+
     optimizer = torch.optim.AdamW(
-        model.parameters(),
+        trainable_params,
         lr=train_cfg.learning_rate,
         betas=(0.9, 0.95),
         weight_decay=train_cfg.weight_decay,
@@ -107,7 +132,8 @@ def train_model(
     if resume_from is not None and Path(resume_from).exists():
         ckpt = torch.load(resume_from, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model_state"])
-        optimizer.load_state_dict(ckpt["optimizer_state"])
+        if "optimizer_state" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer_state"])
         start_step = int(ckpt.get("step", 0))
 
     use_amp = device.type == "cuda" and amp_dtype in (torch.float16, torch.bfloat16)
@@ -162,7 +188,7 @@ def train_model(
 
         if train_cfg.grad_clip > 0:
             scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg.grad_clip)
+            torch.nn.utils.clip_grad_norm_(trainable_params, train_cfg.grad_clip)
 
         scaler.step(optimizer)
         scaler.update()

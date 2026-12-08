@@ -17,6 +17,19 @@ from lloavece.data.synthetic_sft import (
     generate_local_tool_trajectories,
     generate_verified_sft_with_teacher,
 )
+from lloavece.data.senior_sources import (
+    SENIOR_KNOWLEDGE_REPOS,
+    clone_senior_knowledge_repos,
+    convert_opencode_reasoning_to_sft,
+    convert_opencoder_stage2_to_sft,
+    export_opencode_reasoning_sft,
+    export_opencoder_stage2_sft,
+    extract_git_commits_from_repo,
+    format_commit_for_pretrain,
+    format_commit_for_review_sft,
+    iter_senior_docs,
+    mix_with_replay,
+)
 
 __all__ = [
     "ELITE_REPOS",
