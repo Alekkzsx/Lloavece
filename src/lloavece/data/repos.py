@@ -60,11 +60,25 @@ def clone_elite_repos(
             continue
 
         print(f"[Repos] Clonando {spec.name} ({spec.url})...")
-        cmd = ["git", "clone", "--depth", str(depth), spec.url, str(target)]
+        use_sparse = spec.subpaths != (".",)
+        if use_sparse:
+            cmd = [
+                "git", "clone", "--depth", str(depth),
+                "--filter=blob:none", "--sparse",
+                spec.url, str(target),
+            ]
+        else:
+            cmd = ["git", "clone", "--depth", str(depth), spec.url, str(target)]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
             print(f"[Repos] Aviso: falha ao clonar {spec.name}: {proc.stderr.strip()[:200]}")
             continue
+        if use_sparse:
+            subprocess.run(
+                ["git", "-C", str(target), "sparse-checkout", "set", *spec.subpaths],
+                capture_output=True,
+                text=True,
+            )
         cloned_paths.append(target)
 
     return cloned_paths

@@ -71,6 +71,11 @@ def _shuffle_jsonl(path: Path, seed: int = 42) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepara datasets Sênior de ponta para incrementação da Lloavece-Koder")
     parser.add_argument("--drive-dir", default="/content/drive/MyDrive/Lloavece")
+    parser.add_argument(
+        "--work-dir",
+        default=None,
+        help="Diretório local rápido para clonar repos (padrão: /content/lloavece_work no Colab, ou <drive>)",
+    )
     parser.add_argument("--profile", default="focused", choices=["focused", "full"])
     parser.add_argument("--skip-hf", action="store_true")
     parser.add_argument("--skip-repos", action="store_true")
@@ -79,9 +84,15 @@ def main() -> None:
 
     cfg = SENIOR_PROFILES[args.profile]
     drive = Path(args.drive_dir)
+    if args.work_dir:
+        work_root = Path(args.work_dir)
+    elif Path("/content").exists():
+        work_root = Path("/content/lloavece_work")
+    else:
+        work_root = drive
     data_dir = drive / "data"
-    repos_dir = drive / "elite_repos"
-    senior_docs_dir = drive / "senior_docs"
+    repos_dir = work_root / "elite_repos"
+    senior_docs_dir = work_root / "senior_docs"
     data_dir.mkdir(parents=True, exist_ok=True)
 
     base_jsonl = data_dir / "pretrain_base.jsonl"
