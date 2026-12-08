@@ -22,6 +22,7 @@ from typing import Any, Iterable
 
 from lloavece.agent.loop import DEFAULT_SYSTEM_PROMPT
 from lloavece.data.repos import RepoSpec, clone_elite_repos
+from lloavece.prompts import CHAT_SYSTEM_PROMPT
 
 
 SENIOR_KNOWLEDGE_REPOS: list[RepoSpec] = [
@@ -184,7 +185,7 @@ def format_commit_for_review_sft(commit: dict[str, str], lang: str = "pt") -> di
         )
     return {
         "messages": [
-            {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT},
             {"role": "user", "content": user},
             {"role": "assistant", "content": assistant},
         ]
@@ -212,7 +213,7 @@ def convert_opencode_reasoning_to_sft(row: dict[str, Any], max_output_chars: int
 
     return {
         "messages": [
-            {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
             {"role": "assistant", "content": output},
         ]
@@ -227,7 +228,7 @@ def convert_opencoder_stage2_to_sft(row: dict[str, Any]) -> dict[str, Any] | Non
         return None
     return {
         "messages": [
-            {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT},
             {"role": "user", "content": instruction},
             {"role": "assistant", "content": output},
         ]

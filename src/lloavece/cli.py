@@ -10,6 +10,7 @@ import uvicorn
 from lloavece.agent.loop import CodingAgent
 from lloavece.eval_code import evaluate_model
 from lloavece.model.config import LloaveceConfig
+from lloavece.prompts import CHAT_SYSTEM_PROMPT
 from lloavece.model.transformer import LloaveceModel
 from lloavece.runtime.engine import LloaveceEngine
 from lloavece.server.api import create_app
@@ -60,10 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     p_sft.add_argument("--lr", type=float, default=1e-4)
 
     # 5. export
-    p_exp = sub.add_parser("export", help="Exporta modelo para inferência local (com INT8 opcional)")
+    p_exp = sub.add_parser("export", help="Exporta modelo para inferência local (FP16, FP32 ou INT8)")
     p_exp.add_argument("--ckpt", required=True)
     p_exp.add_argument("--tokenizer", required=True)
     p_exp.add_argument("--out", default="models/Lloavece-Koder")
+    p_exp.add_argument("--fp16", action="store_true", help="Exporta em FP16 (~327 MB sem perda de quantização)")
     p_exp.add_argument("--int8", action="store_true")
 
     # 6. chat
@@ -139,14 +141,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "export":
-        out = export_model(args.ckpt, args.tokenizer, args.out, quantize_int8=args.int8)
+        precision = "fp16" if args.fp16 else "fp32"
+        out = export_model(args.ckpt, args.tokenizer, args.out, quantize_int8=args.int8, precision=precision)
         print(f"Modelo exportado para {out}")
         return 0
 
     if args.command == "chat":
         engine = LloaveceEngine(args.model)
         history: list[dict[str, str]] = [
-            {"role": "system", "content": "Você é a Lloavece, uma IA especialista em programação."}
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT}
         ]
         print("Lloavece Chat (digite 'sair' para encerrar)")
         while True:

@@ -13,6 +13,7 @@ import requests
 
 from lloavece.agent.loop import DEFAULT_SYSTEM_PROMPT
 from lloavece.eval_code import extract_python_code, run_code_sandbox
+from lloavece.prompts import CHAT_SYSTEM_PROMPT
 
 
 def _tool_block(name: str, arguments: dict[str, Any]) -> str:
@@ -294,7 +295,7 @@ def generate_verified_sft_with_teacher(
             clean_answer = _TEST_BLOCK_RE.sub("", content).strip()
             sample = {
                 "messages": [
-                    {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+                    {"role": "system", "content": CHAT_SYSTEM_PROMPT},
                     {"role": "user", "content": prompt},
                     {"role": "assistant", "content": clean_answer},
                 ]

@@ -5,15 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from lloavece.agent.tools import ToolExecutor, parse_tool_calls
+from lloavece.prompts import AGENT_SYSTEM_PROMPT
 from lloavece.runtime.engine import LloaveceEngine
 
 
-DEFAULT_SYSTEM_PROMPT = (
-    "Você é a Lloavece-Koder, uma IA especialista em programação.\n"
-    "Antes de agir, raciocine dentro de <|thought|>...<|/thought|>.\n"
-    "Use <|tool_call|>{\"name\": \"read_file|edit_file|write_file|grep_search|list_files|run_command\", \"arguments\": {...}}<|/tool_call|>.\n"
-    "Prefira grep_search + read_file + edit_file e valide com run_command."
-)
+DEFAULT_SYSTEM_PROMPT = AGENT_SYSTEM_PROMPT
 
 
 class CodingAgent:

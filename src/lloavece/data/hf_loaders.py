@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from lloavece.agent.loop import DEFAULT_SYSTEM_PROMPT
+from lloavece.prompts import CHAT_SYSTEM_PROMPT
 from lloavece.train.dataset import is_high_quality_code
 
 
@@ -86,7 +87,7 @@ def convert_commitpack_to_sft(row: dict[str, Any]) -> dict[str, Any] | None:
         return None
     return {
         "messages": [
-            {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT},
             {
                 "role": "user",
                 "content": f"Aplique a seguinte mudança no código ({lang}): {subject}\n\n```{lang}\n{old_code}\n```",
@@ -136,7 +137,7 @@ def convert_opencodeinstruct_to_sft(
 
     return {
         "messages": [
-            {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
             {"role": "assistant", "content": output},
         ]
@@ -151,7 +152,7 @@ def convert_magicoder_to_sft(row: dict[str, Any]) -> dict[str, Any] | None:
         return None
     return {
         "messages": [
-            {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT},
             {"role": "user", "content": problem},
             {"role": "assistant", "content": solution},
         ]

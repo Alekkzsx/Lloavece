@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 from pathlib import Path
 from typing import Iterable
@@ -113,11 +114,12 @@ def build_pretrain_bin(
 
     out_path = Path(out_bin)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
 
     buffer: list[int] = []
     total_tokens = 0
 
-    with out_path.open("wb") as f:
+    with tmp_path.open("wb") as f:
         for text in iter_code_texts(source_dir):
             if not text.strip():
                 continue
@@ -138,6 +140,7 @@ def build_pretrain_bin(
             total_tokens += len(buffer)
             buffer.clear()
 
+    os.replace(tmp_path, out_path)
     return total_tokens
 
 

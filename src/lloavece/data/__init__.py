@@ -30,6 +30,14 @@ from lloavece.data.senior_sources import (
     iter_senior_docs,
     mix_with_replay,
 )
+from lloavece.data.v2_sources import (
+    build_v2_pretrain_bin,
+    convert_canarim_pt_to_sft,
+    convert_evol_pt_to_sft,
+    export_ptbr_coding_sft,
+    is_ptbr_coding_or_logic,
+    stream_v2_pretrain_texts,
+)
 
 __all__ = [
     "ELITE_REPOS",

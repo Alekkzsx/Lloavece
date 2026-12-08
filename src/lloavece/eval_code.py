@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 
+from lloavece.prompts import CHAT_SYSTEM_PROMPT
 from lloavece.runtime.engine import LloaveceEngine
 
 
@@ -121,6 +122,7 @@ def evaluate_model(
         if mode == "chat":
             completion = engine.chat(
                 [
+                    {"role": "system", "content": CHAT_SYSTEM_PROMPT},
                     {
                         "role": "user",
                         "content": (
@@ -128,7 +130,7 @@ def evaluate_model(
                             "Return ONLY valid Python code inside ```python ... ```.\n\n"
                             f"{task.prompt}"
                         ),
-                    }
+                    },
                 ],
                 max_new_tokens=max_new_tokens,
                 temperature=0.0,

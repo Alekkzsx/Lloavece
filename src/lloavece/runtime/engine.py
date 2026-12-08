@@ -37,10 +37,19 @@ class LloaveceEngine:
             torch.set_num_threads(threads)
 
         int8_path = self.model_dir / "model_int8.pt"
+        fp16_path = self.model_dir / "weights_fp16.pt"
         weights_path = self.model_dir / "weights.pt"
 
-        if int8_path.exists() and self.device.type == "cpu":
-            self.model: LloaveceModel = torch.load(int8_path, map_location="cpu", weights_only=False)
+        if fp16_path.exists():
+            self.model = LloaveceModel(self.config)
+            state = torch.load(fp16_path, map_location=self.device, weights_only=False)
+            self.model.load_state_dict(state)
+            if self.device.type == "cuda":
+                self.model.half().to(self.device)
+            else:
+                self.model.float().to(self.device)
+        elif int8_path.exists() and self.device.type == "cpu":
+            self.model = torch.load(int8_path, map_location="cpu", weights_only=False)
         elif weights_path.exists():
             self.model = LloaveceModel(self.config)
             state = torch.load(weights_path, map_location=self.device, weights_only=False)
@@ -48,7 +57,7 @@ class LloaveceEngine:
             self.model.to(self.device)
         else:
             raise FileNotFoundError(
-                f"Nenhum arquivo de pesos encontrado em {self.model_dir} (esperado weights.pt ou model_int8.pt)"
+                f"Nenhum arquivo de pesos encontrado em {self.model_dir} (esperado weights_fp16.pt, weights.pt ou model_int8.pt)"
             )
 
         self.model.eval()
