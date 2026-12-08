@@ -62,7 +62,7 @@ PROFILES: dict[str, dict] = {
 def _shuffle_jsonl(path: Path, seed: int = 42) -> int:
     if not path.exists():
         return 0
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = [ln for ln in path.read_text(encoding="utf-8").split("\n") if ln.strip()]
     rng = random.Random(seed)
     rng.shuffle(lines)
     path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")

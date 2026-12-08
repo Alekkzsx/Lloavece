@@ -305,8 +305,16 @@ def mix_with_replay(
     seed: int = 42,
 ) -> dict[str, int]:
     """Mistura dados sênior novos com Experience Replay do pré-treino base."""
-    senior_lines = Path(senior_jsonl).read_text(encoding="utf-8").splitlines() if Path(senior_jsonl).exists() else []
-    replay_lines = Path(replay_jsonl).read_text(encoding="utf-8").splitlines() if Path(replay_jsonl).exists() else []
+    senior_lines = (
+        [ln for ln in Path(senior_jsonl).read_text(encoding="utf-8").split("\n") if ln.strip()]
+        if Path(senior_jsonl).exists()
+        else []
+    )
+    replay_lines = (
+        [ln for ln in Path(replay_jsonl).read_text(encoding="utf-8").split("\n") if ln.strip()]
+        if Path(replay_jsonl).exists()
+        else []
+    )
 
     rng = random.Random(seed)
     target_replay = int(len(senior_lines) * (replay_ratio / max(1e-6, 1.0 - replay_ratio)))
