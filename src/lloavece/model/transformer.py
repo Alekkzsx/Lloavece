@@ -259,6 +259,7 @@ class LloaveceModel(nn.Module):
         temperature: float = 0.2,
         top_k: int = 40,
         top_p: float = 0.95,
+        repetition_penalty: float = 1.12,
         stop_token_ids: set[int] | None = None,
     ) -> Iterator[int]:
         """Gera tokens autoregressivamente com KV-Cache."""
@@ -273,6 +274,7 @@ class LloaveceModel(nn.Module):
         tokens = torch.tensor([prompt_ids], dtype=torch.long, device=device)
         logits, _, kv_caches = self.forward(tokens, start_pos=0)
         pos = len(prompt_ids)
+        history_ids: list[int] = list(prompt_ids[-128:])
 
         for _ in range(max_new_tokens):
             if pos >= self.config.max_seq_len:
@@ -280,12 +282,20 @@ class LloaveceModel(nn.Module):
 
             next_logits = logits[:, -1, :]
             next_id = _sample_next_token(
-                next_logits, temperature=temperature, top_k=top_k, top_p=top_p
+                next_logits,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+                recent_ids=history_ids,
             )
 
             if next_id in stop_ids:
                 break
             yield next_id
+            history_ids.append(next_id)
+            if len(history_ids) > 128:
+                history_ids.pop(0)
 
             next_tensor = torch.tensor([[next_id]], dtype=torch.long, device=device)
             logits, _, kv_caches = self.forward(next_tensor, kv_caches=kv_caches, start_pos=pos)
@@ -299,6 +309,7 @@ class LloaveceModel(nn.Module):
         temperature: float = 0.2,
         top_k: int = 40,
         top_p: float = 0.95,
+        repetition_penalty: float = 1.12,
         stop_token_ids: set[int] | None = None,
     ) -> list[int]:
         return list(
@@ -308,6 +319,7 @@ class LloaveceModel(nn.Module):
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                repetition_penalty=repetition_penalty,
                 stop_token_ids=stop_token_ids,
             )
         )
@@ -318,7 +330,18 @@ def _sample_next_token(
     temperature: float = 0.2,
     top_k: int = 40,
     top_p: float = 0.95,
+    repetition_penalty: float = 1.0,
+    recent_ids: list[int] | None = None,
 ) -> int:
+    if repetition_penalty > 1.0 and recent_ids:
+        logits = logits.clone()
+        for tid in set(recent_ids):
+            if 0 <= tid < logits.size(-1):
+                if logits[0, tid] > 0:
+                    logits[0, tid] = logits[0, tid] / repetition_penalty
+                else:
+                    logits[0, tid] = logits[0, tid] * repetition_penalty
+
     if temperature <= 0.0:
         return int(torch.argmax(logits, dim=-1).item())
 

@@ -20,8 +20,13 @@ CODE_EXTENSIONS = {
 
 
 def is_high_quality_code(text: str, min_chars: int = 20, max_avg_line: int = 160) -> bool:
-    """Filtra código minificado, gerado automaticamente ou com baixa densidade útil."""
+    """Filtra código minificado, XML de tradução Qt (.ts), gerado automaticamente ou sem densidade útil."""
     if len(text) < min_chars:
+        return False
+    head = text[:500]
+    if "<!DOCTYPE TS>" in head or ("<TS " in head and "<translation" in text[:2000]):
+        return False
+    if "<message>" in head and "<source>" in text[:2000] and "<translation" in text[:2000]:
         return False
     lines = text.splitlines()
     if not lines:

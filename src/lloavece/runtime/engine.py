@@ -61,6 +61,7 @@ class LloaveceEngine:
         temperature: float = 0.2,
         top_k: int = 40,
         top_p: float = 0.95,
+        repetition_penalty: float = 1.12,
     ) -> Iterator[str]:
         prompt_ids = self.tokenizer.encode(prompt, allow_special=True)
         generated: list[int] = []
@@ -71,6 +72,7 @@ class LloaveceEngine:
             temperature=temperature,
             top_k=top_k,
             top_p=top_p,
+            repetition_penalty=repetition_penalty,
             stop_token_ids=self.stop_ids,
         ):
             generated.append(tid)
@@ -87,6 +89,7 @@ class LloaveceEngine:
         temperature: float = 0.2,
         top_k: int = 40,
         top_p: float = 0.95,
+        repetition_penalty: float = 1.12,
     ) -> str:
         prompt_ids = self.tokenizer.encode(prompt, allow_special=True)
         out_ids = self.model.generate(
@@ -95,6 +98,7 @@ class LloaveceEngine:
             temperature=temperature,
             top_k=top_k,
             top_p=top_p,
+            repetition_penalty=repetition_penalty,
             stop_token_ids=self.stop_ids,
         )
         return self.tokenizer.decode(out_ids, skip_special_tokens=False)
@@ -106,6 +110,7 @@ class LloaveceEngine:
         temperature: float = 0.2,
         top_k: int = 40,
         top_p: float = 0.95,
+        repetition_penalty: float = 1.12,
     ) -> Iterator[str]:
         prompt_ids, _ = format_chat_messages(messages, self.tokenizer, add_generation_prompt=True)
         generated: list[int] = []
@@ -116,6 +121,7 @@ class LloaveceEngine:
             temperature=temperature,
             top_k=top_k,
             top_p=top_p,
+            repetition_penalty=repetition_penalty,
             stop_token_ids=self.stop_ids,
         ):
             generated.append(tid)
@@ -132,6 +138,7 @@ class LloaveceEngine:
         temperature: float = 0.2,
         top_k: int = 40,
         top_p: float = 0.95,
+        repetition_penalty: float = 1.12,
     ) -> str:
         prompt_ids, _ = format_chat_messages(messages, self.tokenizer, add_generation_prompt=True)
         out_ids = self.model.generate(
@@ -140,6 +147,7 @@ class LloaveceEngine:
             temperature=temperature,
             top_k=top_k,
             top_p=top_p,
+            repetition_penalty=repetition_penalty,
             stop_token_ids=self.stop_ids,
         )
         return self.tokenizer.decode(out_ids, skip_special_tokens=False)

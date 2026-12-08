@@ -71,13 +71,15 @@ DEFAULT_EVAL_TASKS: list[CodeEvalTask] = [
 ]
 
 _CODE_BLOCK_RE = re.compile(r"```(?:python)?\s*(.*?)```", re.DOTALL)
+_THOUGHT_RE = re.compile(r"<\|thought\|>.*?<\|/thought\|>", re.DOTALL)
 
 
 def extract_python_code(completion: str, prompt: str = "") -> str:
-    """Extrai código Python limpo da resposta gerada."""
-    m = _CODE_BLOCK_RE.search(completion)
-    body = m.group(1) if m else completion
-    if prompt and body.lstrip().startswith("def "):
+    """Extrai código Python limpo da resposta gerada (removendo <|thought|> se houver)."""
+    cleaned = _THOUGHT_RE.sub("", completion).strip()
+    m = _CODE_BLOCK_RE.search(cleaned)
+    body = m.group(1) if m else cleaned
+    if prompt and body.lstrip().startswith(("def ", "from ", "import ")):
         return body
     return prompt + body
 
@@ -105,8 +107,10 @@ def run_code_sandbox(code: str, tests: str, timeout: int = 5) -> tuple[bool, boo
 def evaluate_model(
     engine: LloaveceEngine,
     tasks: list[CodeEvalTask] | None = None,
-    max_new_tokens: int = 192,
+    max_new_tokens: int = 512,
     timeout: int = 5,
+    mode: str = "chat",
+    repetition_penalty: float = 1.12,
 ) -> dict[str, float | int]:
     """Avalia o modelo Lloavece-Koder em tarefas de código e retorna pass@1."""
     eval_tasks = tasks if tasks is not None else DEFAULT_EVAL_TASKS
@@ -114,11 +118,29 @@ def evaluate_model(
     syntax_errors = 0
 
     for task in eval_tasks:
-        completion = engine.complete(
-            task.prompt,
-            max_new_tokens=max_new_tokens,
-            temperature=0.0,
-        )
+        if mode == "chat":
+            completion = engine.chat(
+                [
+                    {
+                        "role": "user",
+                        "content": (
+                            "Complete the following Python function. "
+                            "Return ONLY valid Python code inside ```python ... ```.\n\n"
+                            f"{task.prompt}"
+                        ),
+                    }
+                ],
+                max_new_tokens=max_new_tokens,
+                temperature=0.0,
+                repetition_penalty=repetition_penalty,
+            )
+        else:
+            completion = engine.complete(
+                task.prompt,
+                max_new_tokens=max_new_tokens,
+                temperature=0.0,
+                repetition_penalty=repetition_penalty,
+            )
         code = extract_python_code(completion, prompt=task.prompt)
         ok, syn_err = run_code_sandbox(code, task.tests, timeout=timeout)
         if ok:

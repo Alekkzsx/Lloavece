@@ -45,6 +45,9 @@ def test_tokenizer_train_roundtrip_and_save(tmp_path: Path) -> None:
 def test_quality_filter_and_streaming_bin(tmp_path: Path) -> None:
     assert is_high_quality_code("def ok(x):\n    return x + 1\n")
     assert not is_high_quality_code("x" * 2500)  # linha minificada
+    assert not is_high_quality_code(
+        '<?xml version="1.0"?>\n<!DOCTYPE TS>\n<TS version="2.1"><context><message><source>Hi</source><translation>Oi</translation></message></context></TS>'
+    )
 
     src_dir = tmp_path / "src"
     src_dir.mkdir()
@@ -83,8 +86,13 @@ def test_model_qk_norm_and_kv_cache_generation() -> None:
     assert loss is not None and loss.item() > 0
     assert len(caches) == 2
 
-    out_ids = model.generate([1, 2, 3, 4], max_new_tokens=6, temperature=0.0)
+    out_ids = model.generate([1, 2, 3, 4], max_new_tokens=6, temperature=0.0, repetition_penalty=1.2)
     assert len(out_ids) == 6
+
+    from lloavece.model.transformer import _sample_next_token
+    logits = torch.tensor([[10.0, 9.0, 1.0]])
+    assert _sample_next_token(logits, temperature=0.0, repetition_penalty=1.0, recent_ids=[0]) == 0
+    assert _sample_next_token(logits, temperature=0.0, repetition_penalty=1.5, recent_ids=[0]) == 1
 
 
 def test_end_to_end_wsd_export_engine_sse_and_eval(tmp_path: Path) -> None:
