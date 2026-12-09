@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 import random
 import shutil
@@ -232,8 +233,11 @@ def main() -> None:
         rft_jsonl = round_dir / "rft.jsonl"
         rft_jsonl.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in all_rft) + "\n", encoding="utf-8")
 
-        # 5A. RFT
-        print(f"[Rodada {r}] Treinando RFT ({len(all_rft)} exemplos, {args.rft_steps} passos)...", flush=True)
+        # 5A. RFT (teto automático de 3 épocas para não decorar o lote)
+        eff_rft_batch = 32
+        rft_epochs_cap = max(8, 3 * math.ceil(len(all_rft) / eff_rft_batch))
+        actual_rft_steps = min(args.rft_steps, rft_epochs_cap)
+        print(f"[Rodada {r}] Treinando RFT ({len(all_rft)} exemplos, {actual_rft_steps} passos)...", flush=True)
         rft_model = load_model_from_checkpoint(current_ckpt)
         ds_rft = SFTDataset(rft_jsonl, tok, seq_len=min(2048, rft_model.config.max_seq_len))
         rft_ckpt = train_model(
@@ -245,23 +249,26 @@ def main() -> None:
                 grad_accum_steps=8,
                 learning_rate=2.5e-5,
                 min_lr=5e-6,
-                warmup_steps=20,
-                max_steps=args.rft_steps,
+                warmup_steps=min(10, actual_rft_steps // 3),
+                max_steps=actual_rft_steps,
                 save_every=args.save_every,
-                log_every=10,
+                log_every=max(1, min(10, actual_rft_steps // 3)),
                 lr_schedule="cosine",
                 gradient_checkpointing=not args.no_grad_ckpt,
             ),
         )
 
         next_ckpt = rft_ckpt
-        # 5B. DPO (Certo vs Errado com âncora KL no modelo pré-rodada)
+        # 5B. DPO (teto automático de 3 épocas com âncora KL no modelo pré-rodada)
         if len(dpo_pairs) >= 16:
             dpo_jsonl = round_dir / "dpo.jsonl"
             dpo_jsonl.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in dpo_pairs) + "\n", encoding="utf-8")
             ds_dpo = DPOPairDataset(dpo_jsonl, tok, seq_len=min(2048, rft_model.config.max_seq_len))
             if len(ds_dpo) >= 8:
-                print(f"[Rodada {r}] Treinando DPO ({len(ds_dpo)} pares, {args.dpo_steps} passos)...", flush=True)
+                eff_dpo_batch = 16
+                dpo_epochs_cap = max(6, 3 * math.ceil(len(ds_dpo) / eff_dpo_batch))
+                actual_dpo_steps = min(args.dpo_steps, dpo_epochs_cap)
+                print(f"[Rodada {r}] Treinando DPO ({len(ds_dpo)} pares, {actual_dpo_steps} passos)...", flush=True)
                 policy = load_model_from_checkpoint(rft_ckpt)
                 ref = load_model_from_checkpoint(current_ckpt)
                 next_ckpt = train_dpo(
@@ -275,9 +282,10 @@ def main() -> None:
                         grad_accum_steps=8,
                         learning_rate=8e-6,
                         min_lr=1e-6,
-                        max_steps=args.dpo_steps,
+                        warmup_steps=min(6, actual_dpo_steps // 3),
+                        max_steps=actual_dpo_steps,
                         save_every=args.save_every,
-                        log_every=10,
+                        log_every=max(1, min(10, actual_dpo_steps // 3)),
                         gradient_checkpointing=not args.no_grad_ckpt,
                     ),
                 )
