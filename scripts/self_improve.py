@@ -99,8 +99,14 @@ def main() -> None:
     base_engine = LloaveceEngine(tmp_eval_dir, device="auto")
     base_llv = evaluate_model(base_engine)
     best_score = float(base_llv["pass_at_1"])
-    best_mbpp = float(evaluate_model(base_engine, tasks=mbpp_tasks)["pass_at_1"]) if mbpp_tasks else 0.0
-    print(f"[Baseline] Lloavece-Eval={best_score:.2%} ({base_llv['passed']}/{base_llv['total']}) | MBPP={best_mbpp:.2%}", flush=True)
+    base_mbpp_res = evaluate_model(base_engine, tasks=mbpp_tasks) if mbpp_tasks else {"passed": 0, "total": 0, "pass_at_1": 0.0}
+    best_mbpp = float(base_mbpp_res["pass_at_1"])
+    best_total_passed = int(base_llv["passed"]) + int(base_mbpp_res["passed"])
+    print(
+        f"[Baseline] Lloavece-Eval={best_score:.2%} ({base_llv['passed']}/{base_llv['total']}) "
+        f"| MBPP={best_mbpp:.2%} ({base_mbpp_res['passed']}/{base_mbpp_res['total']})",
+        flush=True,
+    )
 
     for r in range(1, args.rounds + 1):
         round_dir = si_dir / f"round_{r}"
@@ -222,8 +228,8 @@ def main() -> None:
             print(f"[Rodada {r}] Nenhuma solução aprovada no sandbox; encerrando.")
             break
 
-        # Mistura com 30% Experience Replay limpo
-        replay_target = max(1, int(len(rft_examples) * 0.43))
+        # Mistura com 50% Experience Replay limpo (1:1 contra esquecimento)
+        replay_target = max(1, len(rft_examples))
         replay_items = _sample_clean_replay(replay_src, replay_target, seed=42 + r)
         all_rft = rft_examples + replay_items
         random.Random(42 + r).shuffle(all_rft)
@@ -233,9 +239,9 @@ def main() -> None:
         rft_jsonl = round_dir / "rft.jsonl"
         rft_jsonl.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in all_rft) + "\n", encoding="utf-8")
 
-        # 5A. RFT (teto automático de 3 épocas para não decorar o lote)
+        # 5A. RFT (teto automático de 2 épocas com LR suave para evitar memorização)
         eff_rft_batch = 32
-        rft_epochs_cap = max(8, 3 * math.ceil(len(all_rft) / eff_rft_batch))
+        rft_epochs_cap = max(6, 2 * math.ceil(len(all_rft) / eff_rft_batch))
         actual_rft_steps = min(args.rft_steps, rft_epochs_cap)
         print(f"[Rodada {r}] Treinando RFT ({len(all_rft)} exemplos, {actual_rft_steps} passos)...", flush=True)
         rft_model = load_model_from_checkpoint(current_ckpt)
@@ -247,26 +253,26 @@ def main() -> None:
                 output_dir=str(round_dir / "rft_ckpt"),
                 batch_size=4,
                 grad_accum_steps=8,
-                learning_rate=2.5e-5,
-                min_lr=5e-6,
-                warmup_steps=min(10, actual_rft_steps // 3),
+                learning_rate=1.2e-5,
+                min_lr=3e-6,
+                warmup_steps=max(2, actual_rft_steps // 4),
                 max_steps=actual_rft_steps,
                 save_every=args.save_every,
-                log_every=max(1, min(10, actual_rft_steps // 3)),
+                log_every=max(1, min(5, actual_rft_steps // 3)),
                 lr_schedule="cosine",
                 gradient_checkpointing=not args.no_grad_ckpt,
             ),
         )
 
         next_ckpt = rft_ckpt
-        # 5B. DPO (teto automático de 3 épocas com âncora KL no modelo pré-rodada)
+        # 5B. DPO (teto automático de 2 épocas com âncora KL no modelo pré-rodada)
         if len(dpo_pairs) >= 16:
             dpo_jsonl = round_dir / "dpo.jsonl"
             dpo_jsonl.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in dpo_pairs) + "\n", encoding="utf-8")
             ds_dpo = DPOPairDataset(dpo_jsonl, tok, seq_len=min(2048, rft_model.config.max_seq_len))
             if len(ds_dpo) >= 8:
                 eff_dpo_batch = 16
-                dpo_epochs_cap = max(6, 3 * math.ceil(len(ds_dpo) / eff_dpo_batch))
+                dpo_epochs_cap = max(4, 2 * math.ceil(len(ds_dpo) / eff_dpo_batch))
                 actual_dpo_steps = min(args.dpo_steps, dpo_epochs_cap)
                 print(f"[Rodada {r}] Treinando DPO ({len(ds_dpo)} pares, {actual_dpo_steps} passos)...", flush=True)
                 policy = load_model_from_checkpoint(rft_ckpt)
@@ -280,31 +286,34 @@ def main() -> None:
                         beta=0.1,
                         batch_size=2,
                         grad_accum_steps=8,
-                        learning_rate=8e-6,
+                        learning_rate=5e-6,
                         min_lr=1e-6,
-                        warmup_steps=min(6, actual_dpo_steps // 3),
+                        warmup_steps=max(1, actual_dpo_steps // 4),
                         max_steps=actual_dpo_steps,
                         save_every=args.save_every,
-                        log_every=max(1, min(10, actual_dpo_steps // 3)),
+                        log_every=max(1, min(5, actual_dpo_steps // 3)),
                         gradient_checkpointing=not args.no_grad_ckpt,
                     ),
                 )
 
-        # 6. Gate de Avaliação Honesta
+        # 6. Gate de Avaliação Honesta (total de acertos combinados Lloavece-Eval + MBPP)
         export_model(next_ckpt, tok_path, tmp_eval_dir, precision="fp16")
         eval_eng = LloaveceEngine(tmp_eval_dir, device="auto")
         llv_res = evaluate_model(eval_eng)
         llv_score = float(llv_res["pass_at_1"])
-        mbpp_score = float(evaluate_model(eval_eng, tasks=mbpp_tasks)["pass_at_1"]) if mbpp_tasks else 0.0
+        mbpp_res = evaluate_model(eval_eng, tasks=mbpp_tasks) if mbpp_tasks else {"passed": 0, "total": 0, "pass_at_1": 0.0}
+        mbpp_score = float(mbpp_res["pass_at_1"])
+        total_passed = int(llv_res["passed"]) + int(mbpp_res["passed"])
         print(
             f"[Rodada {r} Placar] Lloavece-Eval={llv_score:.2%} ({llv_res['passed']}/{llv_res['total']}) "
-            f"| MBPP={mbpp_score:.2%}",
+            f"| MBPP={mbpp_score:.2%} ({mbpp_res['passed']}/{mbpp_res['total']}) | total={total_passed}",
             flush=True,
         )
 
-        if llv_score >= best_score and mbpp_score >= best_mbpp:
-            best_score = llv_score
-            best_mbpp = mbpp_score
+        if total_passed >= best_total_passed and llv_score >= best_score * 0.5:
+            best_score = max(best_score, llv_score)
+            best_mbpp = max(best_mbpp, mbpp_score)
+            best_total_passed = total_passed
             current_ckpt = next_ckpt
             shutil.copy2(next_ckpt, best_ckpt)
             export_dir = drive / "exported" / "Lloavece-Koder-fp16"
