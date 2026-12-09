@@ -67,9 +67,30 @@ def evaluate_candidates_parallel(
 
 
 _BROKEN_PT_PSEUDOCODE_RE = re.compile(
-    r"(\bse\s+[a-zA-Z_]\w*\s*\(|\bsenão\s*:|\bentão\s*:|\benquanto\s+)",
+    r"(\bse\s+[a-zA-Z_]\w*|\bsenão\s*:|\bentão\s*:|\benquanto\s+[a-zA-Z_(]|\bretorne\s+|\bfunção\s+|\bimprima\s*\()",
     re.IGNORECASE,
 )
+_PY_FENCE_RE = re.compile(r"```python\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def has_valid_python_blocks(text: str) -> bool:
+    """Rejeita pseudocódigo PT-BR dentro de blocos Python e garante que compilam."""
+    blocks = _PY_FENCE_RE.findall(text)
+    if not blocks:
+        if "def " in text and _BROKEN_PT_PSEUDOCODE_RE.search(text):
+            return False
+        return True
+    for blk in blocks:
+        code = blk.strip()
+        if not code:
+            continue
+        if _BROKEN_PT_PSEUDOCODE_RE.search(code):
+            return False
+        try:
+            compile(code, "<ptbr_sft>", "exec")
+        except SyntaxError:
+            return False
+    return True
 
 
 def is_clean_sft_replay_example(item: dict[str, Any]) -> bool:
@@ -81,6 +102,6 @@ def is_clean_sft_replay_example(item: dict[str, Any]) -> bool:
         if m.get("role") == "assistant":
             content = str(m.get("content") or "")
             if "```python" in content or "def " in content:
-                if _BROKEN_PT_PSEUDOCODE_RE.search(content):
+                if not has_valid_python_blocks(content):
                     return False
     return True

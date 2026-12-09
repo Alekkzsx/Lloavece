@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import torch
 
+from lloavece.data.ptbr_sft import CORE_PTBR_ANCHORS, build_ptbr_from_verified_english
 from lloavece.data.v2_sources import (
     build_v2_pretrain_bin,
     convert_canarim_pt_to_sft,
@@ -16,6 +18,7 @@ from lloavece.model.config import LloaveceConfig
 from lloavece.model.transformer import LloaveceModel
 from lloavece.prompts import AGENT_SYSTEM_PROMPT, CHAT_SYSTEM_PROMPT
 from lloavece.runtime.engine import LloaveceEngine
+from lloavece.self_improve.sandbox import has_valid_python_blocks
 from lloavece.tokenizer.bpe import CodeTokenizer
 from lloavece.train.export import export_model
 from lloavece.train.trainer import save_checkpoint
@@ -35,6 +38,12 @@ def test_ptbr_coding_filter_and_converters() -> None:
         "Qual é a capital da França e receita de bolo?",
         "A capital da França é Paris e o bolo leva farinha e ovos.",
     )
+    assert not is_ptbr_coding_or_logic(
+        "Escreva uma função Python para somar pares.",
+        "```python\ndef sum_even(nums): se len(nums) > 0: retorne nums\n```",
+    )
+    assert has_valid_python_blocks("```python\ndef f(x):\n    return x + 1\n```")
+    assert not has_valid_python_blocks("```python\ndef f(x): se x > 0: return x\n```")
 
     evol_code = convert_evol_pt_to_sft(
         {
@@ -92,3 +101,28 @@ def test_atomic_bin_and_fp16_export_engine(tmp_path: Path) -> None:
     engine = LloaveceEngine(exp_dir, device="cpu", num_threads=2)
     ans = engine.chat([{"role": "system", "content": CHAT_SYSTEM_PROMPT}, {"role": "user", "content": "def soma"}], max_new_tokens=6)
     assert isinstance(ans, str)
+
+
+def test_ptbr_mirror_generator_and_anchors(tmp_path: Path) -> None:
+    assert len(CORE_PTBR_ANCHORS) >= 4
+    for anchor in CORE_PTBR_ANCHORS:
+        assert has_valid_python_blocks(anchor["messages"][-1]["content"])
+
+    src = tmp_path / "verified.jsonl"
+    src.write_text(
+        json.dumps(
+            {
+                "messages": [
+                    {"role": "system", "content": CHAT_SYSTEM_PROMPT},
+                    {"role": "user", "content": "Solve the following Python programming task.\n\nReturn the square of x."},
+                    {"role": "assistant", "content": "```python\ndef square(x: int) -> int:\n    return x * x\n```"},
+                ]
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    mirrored = build_ptbr_from_verified_english([src], max_examples=10)
+    assert len(mirrored) == 1
+    assert mirrored[0]["messages"][0]["content"] == CHAT_SYSTEM_PROMPT
+    assert has_valid_python_blocks(mirrored[0]["messages"][-1]["content"])

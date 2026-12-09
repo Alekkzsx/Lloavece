@@ -19,6 +19,7 @@ from lloavece.data.senior_sources import (
     iter_senior_docs,
 )
 from lloavece.prompts import CHAT_SYSTEM_PROMPT
+from lloavece.self_improve.sandbox import has_valid_python_blocks
 from lloavece.tokenizer.bpe import CodeTokenizer
 from lloavece.train.dataset import apply_fim_transform, is_high_quality_code
 
@@ -33,11 +34,15 @@ _PTBR_CODE_RE = re.compile(
 
 
 def is_ptbr_coding_or_logic(prompt: str, answer: str) -> bool:
-    """Aceita apenas amostras PT-BR ligadas a código, algoritmos, SQL ou engenharia."""
+    """Aceita apenas amostras PT-BR ligadas a código real (sem pseudocódigo 'se/senão')."""
     combined = f"{prompt}\n{answer}"
     if len(prompt.strip()) < 10 or len(answer.strip()) < 20:
         return False
-    return bool(_PTBR_CODE_RE.search(combined))
+    if not _PTBR_CODE_RE.search(combined):
+        return False
+    if "```python" in answer or "def " in answer:
+        return has_valid_python_blocks(answer)
+    return True
 
 
 def convert_evol_pt_to_sft(row: dict[str, Any]) -> dict[str, Any] | None:

@@ -38,6 +38,7 @@ from lloavece.data.v2_sources import (
     is_ptbr_coding_or_logic,
     stream_v2_pretrain_texts,
 )
+from lloavece.data.ptbr_sft import CORE_PTBR_ANCHORS, build_ptbr_from_verified_english
 
 __all__ = [
     "ELITE_REPOS",
