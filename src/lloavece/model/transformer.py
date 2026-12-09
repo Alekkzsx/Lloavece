@@ -324,6 +324,80 @@ class LloaveceModel(nn.Module):
             )
         )
 
+    @torch.inference_mode()
+    def generate_batch(
+        self,
+        prompt_ids: list[int],
+        num_samples: int = 8,
+        max_new_tokens: int = 384,
+        temperature: float = 0.6,
+        top_k: int = 40,
+        top_p: float = 0.95,
+        repetition_penalty: float = 1.12,
+        stop_token_ids: set[int] | None = None,
+    ) -> list[list[int]]:
+        """Gera `num_samples` sequências em paralelo compartilhando o prefill do prompt."""
+        if num_samples <= 0:
+            return []
+        self.eval()
+        device = next(self.parameters()).device
+        stop_ids = stop_token_ids or set()
+
+        max_prompt = self.config.max_seq_len - 1
+        if len(prompt_ids) > max_prompt:
+            prompt_ids = prompt_ids[-max_prompt:]
+
+        tokens = torch.tensor([prompt_ids], dtype=torch.long, device=device)
+        logits, _, base_caches = self.forward(tokens, start_pos=0, use_cache=True)
+        pos = len(prompt_ids)
+
+        # Expande prefill para K amostras simultâneas
+        next_logits = logits[:, -1, :].expand(num_samples, -1).contiguous()
+        kv_caches = [
+            (k.expand(num_samples, -1, -1, -1).contiguous(), v.expand(num_samples, -1, -1, -1).contiguous())
+            for k, v in base_caches
+        ]
+
+        histories: list[list[int]] = [list(prompt_ids[-128:]) for _ in range(num_samples)]
+        outputs: list[list[int]] = [[] for _ in range(num_samples)]
+        finished = [False] * num_samples
+
+        for _ in range(max_new_tokens):
+            if pos >= self.config.max_seq_len or all(finished):
+                break
+
+            next_ids = _sample_next_token_batch(
+                next_logits,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+                histories=histories,
+            )
+
+            for i, tid in enumerate(next_ids):
+                if finished[i]:
+                    continue
+                if tid in stop_ids:
+                    finished[i] = True
+                else:
+                    outputs[i].append(tid)
+                    histories[i].append(tid)
+                    if len(histories[i]) > 128:
+                        histories[i].pop(0)
+
+            if all(finished):
+                break
+
+            next_tensor = torch.tensor(next_ids, dtype=torch.long, device=device).unsqueeze(1)
+            step_logits, _, kv_caches = self.forward(
+                next_tensor, kv_caches=kv_caches, start_pos=pos, use_cache=True
+            )
+            next_logits = step_logits[:, -1, :]
+            pos += 1
+
+        return outputs
+
 
 def _sample_next_token(
     logits: torch.Tensor,
@@ -365,3 +439,50 @@ def _sample_next_token(
 
     probs = F.softmax(logits, dim=-1)
     return int(torch.multinomial(probs, num_samples=1).item())
+
+
+def _sample_next_token_batch(
+    logits: torch.Tensor,
+    temperature: float = 0.6,
+    top_k: int = 40,
+    top_p: float = 0.95,
+    repetition_penalty: float = 1.0,
+    histories: list[list[int]] | None = None,
+) -> list[int]:
+    """Amostragem vetorizada para batch [K, V]."""
+    if repetition_penalty > 1.0 and histories is not None:
+        logits = logits.clone()
+        vocab = logits.size(-1)
+        for row_idx, hist in enumerate(histories):
+            for tid in set(hist):
+                if 0 <= tid < vocab:
+                    if logits[row_idx, tid] > 0:
+                        logits[row_idx, tid] = logits[row_idx, tid] / repetition_penalty
+                    else:
+                        logits[row_idx, tid] = logits[row_idx, tid] * repetition_penalty
+
+    if temperature <= 0.0:
+        return [int(x) for x in torch.argmax(logits, dim=-1).tolist()]
+
+    logits = logits / temperature
+    if top_k > 0:
+        k = min(top_k, logits.size(-1))
+        values, _ = torch.topk(logits, k, dim=-1)
+        logits = logits.masked_fill(logits < values[:, [-1]], float("-inf"))
+
+    if 0.0 < top_p < 1.0:
+        sorted_logits, sorted_indices = torch.sort(logits, descending=True, dim=-1)
+        probs = F.softmax(sorted_logits, dim=-1)
+        cumulative = torch.cumsum(probs, dim=-1)
+        remove_mask = cumulative > top_p
+        remove_mask[..., 1:] = remove_mask[..., :-1].clone()
+        remove_mask[..., 0] = False
+        sorted_logits = sorted_logits.masked_fill(remove_mask, float("-inf"))
+        probs = F.softmax(sorted_logits, dim=-1)
+        sampled_idx = torch.multinomial(probs, num_samples=1)
+        chosen = sorted_indices.gather(-1, sampled_idx).squeeze(-1)
+        return [int(x) for x in chosen.tolist()]
+
+    probs = F.softmax(logits, dim=-1)
+    chosen = torch.multinomial(probs, num_samples=1).squeeze(-1)
+    return [int(x) for x in chosen.tolist()]
