@@ -56,12 +56,13 @@ def main() -> None:
     parser.add_argument("--drive-dir", default="/content/drive/MyDrive/Lloavece")
     parser.add_argument("--base-ckpt", default=None, help="Checkpoint inicial (padrão: <drive>/checkpoints/v2_sft/final.pt)")
     parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--challenges-per-round", type=int, default=400)
+    parser.add_argument("--challenges-per-round", type=int, default=160)
     parser.add_argument("--k", type=int, default=8, help="Tentativas paralelas por desafio")
     parser.add_argument("--rft-steps", type=int, default=300)
     parser.add_argument("--dpo-steps", type=int, default=150)
     parser.add_argument("--mbpp-limit", type=int, default=50)
     parser.add_argument("--save-every", type=int, default=10)
+    parser.add_argument("--auto-debug", action="store_true", help="Ativa turno extra de auto-debug por traceback")
     parser.add_argument("--no-grad-ckpt", action="store_true")
     args = parser.parse_args()
 
@@ -101,6 +102,16 @@ def main() -> None:
     print(f"[Baseline] Lloavece-Eval={best_score:.2%} ({base_llv['passed']}/{base_llv['total']}) | MBPP={best_mbpp:.2%}", flush=True)
 
     for r in range(1, args.rounds + 1):
+        round_dir = si_dir / f"round_{r}"
+        round_dir.mkdir(parents=True, exist_ok=True)
+        done_marker = round_dir / "done.json"
+        if done_marker.exists():
+            info = json.loads(done_marker.read_text(encoding="utf-8"))
+            print(f"[Rodada {r}] Já concluída anteriormente ({info}); pulando.", flush=True)
+            if best_ckpt.exists():
+                current_ckpt = best_ckpt
+            continue
+
         print(f"\n==================== RODADA {r}/{args.rounds} ====================", flush=True)
         challenges = load_curriculum_challenges(
             round_idx=r,
@@ -114,12 +125,23 @@ def main() -> None:
         export_model(current_ckpt, tok_path, tmp_eval_dir, precision="fp16")
         engine = LloaveceEngine(tmp_eval_dir, device="auto")
 
-        rft_examples: list[dict] = []
-        dpo_pairs: list[dict] = []
-        solved_direct = 0
-        solved_debug = 0
+        rollout_state_path = round_dir / "rollout_progress.json"
+        if rollout_state_path.exists():
+            saved = json.loads(rollout_state_path.read_text(encoding="utf-8"))
+            start_idx = int(saved.get("completed", 0))
+            rft_examples: list[dict] = list(saved.get("rft_examples", []))
+            dpo_pairs: list[dict] = list(saved.get("dpo_pairs", []))
+            solved_direct = int(saved.get("solved_direct", 0))
+            solved_debug = int(saved.get("solved_debug", 0))
+            print(f"[Rodada {r}] Retomando rollouts do desafio {start_idx}/{len(challenges)}...", flush=True)
+        else:
+            start_idx = 0
+            rft_examples = []
+            dpo_pairs = []
+            solved_direct = 0
+            solved_debug = 0
 
-        for idx, ch in enumerate(challenges, start=1):
+        for idx, ch in enumerate(challenges[start_idx:], start=start_idx + 1):
             prompt_msgs = [
                 {"role": "system", "content": CHAT_SYSTEM_PROMPT},
                 {
@@ -146,15 +168,13 @@ def main() -> None:
 
             if wins:
                 solved_direct += 1
-                # Guarda até 2 soluções diversas aprovadas por desafio
                 for w in wins[:2]:
                     rft_examples.append(
                         {"messages": prompt_msgs + [{"role": "assistant", "content": w}]}
                     )
                 if losses:
                     dpo_pairs.append({"prompt": prompt_msgs, "chosen": wins[0], "rejected": losses[0]})
-            else:
-                # 1 turno de Auto-Debug usando o Traceback real do primeiro candidato com sintaxe válida
+            elif args.auto_debug:
                 debug_idx = next((i for i, res in enumerate(results) if not res.syntax_error), 0)
                 failed_reply = raw_candidates[debug_idx]
                 tb = results[debug_idx].feedback
@@ -179,6 +199,19 @@ def main() -> None:
                     dpo_pairs.append({"prompt": debug_msgs, "chosen": repaired, "rejected": failed_reply})
 
             if idx % 20 == 0 or idx == len(challenges):
+                rollout_state_path.write_text(
+                    json.dumps(
+                        {
+                            "completed": idx,
+                            "rft_examples": rft_examples,
+                            "dpo_pairs": dpo_pairs,
+                            "solved_direct": solved_direct,
+                            "solved_debug": solved_debug,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
                 print(
                     f"  [Rollout {idx}/{len(challenges)}] diretos={solved_direct} | auto_debug={solved_debug} | dpo_pairs={len(dpo_pairs)}",
                     flush=True,
@@ -272,6 +305,11 @@ def main() -> None:
         else:
             print(f"[Rodada {r}] Sem melhora no gate; mantendo best.pt anterior para próxima rodada.", flush=True)
             current_ckpt = best_ckpt
+
+        done_marker.write_text(
+            json.dumps({"llv_score": llv_score, "mbpp_score": mbpp_score}, indent=2),
+            encoding="utf-8",
+        )
 
 
 if __name__ == "__main__":
