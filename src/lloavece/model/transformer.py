@@ -409,12 +409,14 @@ def _sample_next_token(
 ) -> int:
     if repetition_penalty > 1.0 and recent_ids:
         logits = logits.clone()
-        for tid in set(recent_ids):
-            if 0 <= tid < logits.size(-1):
-                if logits[0, tid] > 0:
-                    logits[0, tid] = logits[0, tid] / repetition_penalty
-                else:
-                    logits[0, tid] = logits[0, tid] * repetition_penalty
+        vocab = logits.size(-1)
+        tids = [tid for tid in set(recent_ids) if 0 <= tid < vocab]
+        if tids:
+            c_idx = torch.tensor(tids, dtype=torch.long, device=logits.device)
+            vals = logits[0, c_idx]
+            logits[0, c_idx] = torch.where(
+                vals > 0, vals / repetition_penalty, vals * repetition_penalty
+            )
 
     if temperature <= 0.0:
         return int(torch.argmax(logits, dim=-1).item())
@@ -453,13 +455,20 @@ def _sample_next_token_batch(
     if repetition_penalty > 1.0 and histories is not None:
         logits = logits.clone()
         vocab = logits.size(-1)
+        rows: list[int] = []
+        cols: list[int] = []
         for row_idx, hist in enumerate(histories):
             for tid in set(hist):
                 if 0 <= tid < vocab:
-                    if logits[row_idx, tid] > 0:
-                        logits[row_idx, tid] = logits[row_idx, tid] / repetition_penalty
-                    else:
-                        logits[row_idx, tid] = logits[row_idx, tid] * repetition_penalty
+                    rows.append(row_idx)
+                    cols.append(tid)
+        if rows:
+            r_idx = torch.tensor(rows, dtype=torch.long, device=logits.device)
+            c_idx = torch.tensor(cols, dtype=torch.long, device=logits.device)
+            vals = logits[r_idx, c_idx]
+            logits[r_idx, c_idx] = torch.where(
+                vals > 0, vals / repetition_penalty, vals * repetition_penalty
+            )
 
     if temperature <= 0.0:
         return [int(x) for x in torch.argmax(logits, dim=-1).tolist()]

@@ -178,7 +178,7 @@ def main() -> None:
                     )
                     dpo_pairs.append({"prompt": debug_msgs, "chosen": repaired, "rejected": failed_reply})
 
-            if idx % 50 == 0 or idx == len(challenges):
+            if idx % 20 == 0 or idx == len(challenges):
                 print(
                     f"  [Rollout {idx}/{len(challenges)}] diretos={solved_direct} | auto_debug={solved_debug} | dpo_pairs={len(dpo_pairs)}",
                     flush=True,
