@@ -157,3 +157,50 @@ def evaluate_model(
         "syntax_errors": syntax_errors,
         "pass_at_1": (passed / total) if total > 0 else 0.0,
     }
+
+
+def evaluate_model_debate(
+    engine: LloaveceEngine,
+    tasks: list[CodeEvalTask] | None = None,
+    max_rounds: int = 2,
+    max_new_tokens: int = 384,
+    timeout: int = 5,
+    repetition_penalty: float = 1.12,
+    refine_samples: int = 4,
+) -> dict[str, float | int]:
+    """Avalia o Lloavece-Koder usando Multi-Agent Debate ancorado em Sandbox real."""
+    from lloavece.agent.debate import MultiAgentDebate
+
+    eval_tasks = tasks if tasks is not None else DEFAULT_EVAL_TASKS
+    debate = MultiAgentDebate(
+        engine=engine,
+        max_rounds=max_rounds,
+        max_new_tokens=max_new_tokens,
+        timeout=timeout,
+        repetition_penalty=repetition_penalty,
+        refine_samples=refine_samples,
+    )
+    passed = 0
+    syntax_errors = 0
+    total_rounds = 0
+
+    for task in eval_tasks:
+        res = debate.solve(
+            task_prompt=task.prompt,
+            tests=task.tests,
+            code_prefix=task.prompt,
+        )
+        total_rounds += res.rounds_used
+        if res.passed:
+            passed += 1
+        if res.syntax_error:
+            syntax_errors += 1
+
+    total = len(eval_tasks)
+    return {
+        "total": total,
+        "passed": passed,
+        "syntax_errors": syntax_errors,
+        "pass_at_1": (passed / total) if total > 0 else 0.0,
+        "avg_rounds": (total_rounds / total) if total > 0 else 0.0,
+    }

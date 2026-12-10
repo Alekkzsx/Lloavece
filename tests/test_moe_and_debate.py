@@ -1,0 +1,325 @@
+"""Testes completos de MoE Sparse Upcycling, Load-Balancing, Congelamento e Multi-Agent Debate."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import torch
+from torch.utils.data import Dataset
+
+from lloavece.agent.debate import MultiAgentDebate
+from lloavece.eval_code import CodeEvalTask, evaluate_model_debate
+from lloavece.model.config import LloaveceConfig
+from lloavece.model.moe_upcycle import (
+    upcycle_checkpoint_to_moe,
+    upcycle_dense_to_moe,
+    verify_upcycle_identity,
+)
+from lloavece.model.transformer import LloaveceModel, MoEFeedForward
+from lloavece.runtime.engine import LloaveceEngine
+from lloavece.self_improve.sandbox import has_valid_python_blocks
+from lloavece.tokenizer.bpe import CodeTokenizer
+from lloavece.train.export import export_model
+from lloavece.train.trainer import TrainConfig, save_checkpoint, train_model
+
+
+class _TinySeqDataset(Dataset):
+    def __init__(self, vocab_size: int, seq_len: int = 16, n_items: int = 8) -> None:
+        g = torch.Generator().manual_seed(123)
+        self.data = torch.randint(0, vocab_size, (n_items, seq_len + 1), generator=g)
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        row = self.data[idx]
+        return row[:-1], row[1:]
+
+
+def _tiny_dense_config() -> LloaveceConfig:
+    return LloaveceConfig(
+        vocab_size=256,
+        dim=64,
+        n_layers=2,
+        n_heads=4,
+        n_kv_heads=2,
+        hidden_dim=128,
+        max_seq_len=64,
+    )
+
+
+def test_sparse_upcycle_step0_exact_identity_and_param_counts(tmp_path: Path) -> None:
+    torch.manual_seed(0)
+    dense_cfg = _tiny_dense_config()
+    dense_model = LloaveceModel(dense_cfg)
+    dense_model.eval()
+
+    moe_model = upcycle_dense_to_moe(
+        dense_model,
+        n_routed_experts=4,
+        n_experts_per_tok=2,
+        expert_hidden_dim=64,
+        aux_loss_coef=0.01,
+    )
+    moe_model.eval()
+
+    probe = torch.randint(0, dense_cfg.vocab_size, (2, 12))
+    with torch.inference_mode():
+        dense_logits, _, _ = dense_model(probe)
+        moe_logits, _, _ = moe_model(probe)
+
+    assert torch.allclose(dense_logits, moe_logits, atol=1e-5)
+    assert verify_upcycle_identity(dense_model, moe_model) < 1e-5
+    assert moe_model.count_parameters() > dense_model.count_parameters()
+    assert dense_model.count_parameters() < moe_model.count_active_parameters() < moe_model.count_parameters()
+
+    # Verifica conversão em disco (checkpoint atômico)
+    dense_ckpt = tmp_path / "dense.pt"
+    opt = torch.optim.AdamW(dense_model.parameters(), lr=1e-4)
+    save_checkpoint(dense_ckpt, dense_model, opt, step=10, loss=1.5)
+    moe_ckpt, stats = upcycle_checkpoint_to_moe(
+        dense_ckpt,
+        tmp_path / "init_moe.pt",
+        n_routed_experts=4,
+        n_experts_per_tok=2,
+        expert_hidden_dim=64,
+    )
+    assert moe_ckpt.exists()
+    assert stats["step0_max_logit_diff"] < 1e-5
+    assert stats["moe_total_params"] == moe_model.count_parameters()
+    assert stats["moe_active_params"] == moe_model.count_active_parameters()
+
+
+def test_production_24l_moe_parameter_math() -> None:
+    """Valida a contagem exata de parâmetros da arquitetura oficial 24L MoE (616.8M / 277.0M ativos)."""
+    cfg = LloaveceConfig(
+        vocab_size=16384,
+        dim=768,
+        n_layers=24,
+        n_heads=12,
+        n_kv_heads=4,
+        hidden_dim=2048,
+        max_seq_len=4096,
+        use_moe=True,
+        n_routed_experts=8,
+        n_experts_per_tok=2,
+        expert_hidden_dim=1024,
+        use_shared_expert=True,
+    )
+    with torch.device("meta"):
+        model = LloaveceModel(cfg)
+    assert model.count_parameters() == 616_750_848
+    assert model.count_active_parameters() == 277_012_224
+
+
+def test_moe_aux_loss_and_gradients_with_and_without_checkpointing() -> None:
+    for use_gc in (False, True):
+        torch.manual_seed(7)
+        dense_model = LloaveceModel(_tiny_dense_config())
+        moe_model = upcycle_dense_to_moe(
+            dense_model,
+            n_routed_experts=4,
+            n_experts_per_tok=2,
+            expert_hidden_dim=64,
+            aux_loss_coef=0.05,
+        )
+        moe_model.train()
+        moe_model.gradient_checkpointing = use_gc
+
+        x = torch.randint(0, 256, (2, 16))
+        y = torch.randint(0, 256, (2, 16))
+        _, loss, _ = moe_model(x, targets=y)
+        assert loss is not None
+        assert moe_model.last_aux_loss > 0.5
+        loss.backward()
+
+        for layer in moe_model.layers:
+            assert isinstance(layer.ffn, MoEFeedForward)
+            assert layer.ffn.router.weight.grad is not None
+            assert layer.ffn.router.weight.grad.abs().sum().item() > 0.0
+            # Pelo menos algum especialista roteado recebeu gradiente não-nulo em w_down já no passo 1
+            down_grad_sum = sum(
+                (e.w_down.weight.grad.abs().sum().item() if e.w_down.weight.grad is not None else 0.0)
+                for e in layer.ffn.experts
+            )
+            assert down_grad_sum > 0.0
+
+
+def test_freeze_non_moe_keeps_base_and_shared_expert_exact(tmp_path: Path) -> None:
+    torch.manual_seed(11)
+    dense_model = LloaveceModel(_tiny_dense_config())
+    moe_model = upcycle_dense_to_moe(
+        dense_model,
+        n_routed_experts=4,
+        n_experts_per_tok=2,
+        expert_hidden_dim=64,
+    )
+
+    emb_before = moe_model.embed_tokens.weight.detach().clone()
+    attn_before = moe_model.layers[0].attn.wq.weight.detach().clone()
+    assert isinstance(moe_model.layers[0].ffn, MoEFeedForward)
+    assert moe_model.layers[0].ffn.shared_expert is not None
+    shared_before = moe_model.layers[0].ffn.shared_expert.w_down.weight.detach().clone()
+    router_before = moe_model.layers[0].ffn.router.weight.detach().clone()
+
+    ds = _TinySeqDataset(vocab_size=256, seq_len=16, n_items=8)
+    train_model(
+        moe_model,
+        ds,
+        TrainConfig(
+            output_dir=str(tmp_path / "moe_warmup"),
+            batch_size=2,
+            grad_accum_steps=1,
+            learning_rate=1e-2,
+            min_lr=1e-3,
+            warmup_steps=1,
+            max_steps=4,
+            save_every=4,
+            log_every=2,
+            dtype="fp32",
+            gradient_checkpointing=False,
+            freeze_non_moe=True,
+        ),
+    )
+
+    assert torch.equal(moe_model.embed_tokens.weight, emb_before)
+    assert torch.equal(moe_model.layers[0].attn.wq.weight, attn_before)
+    assert torch.equal(moe_model.layers[0].ffn.shared_expert.w_down.weight, shared_before)
+    assert not torch.equal(moe_model.layers[0].ffn.router.weight, router_before)
+    expert_moved = any(
+        e.w_down.weight.abs().sum().item() > 0.0 for e in moe_model.layers[0].ffn.experts
+    )
+    assert expert_moved
+
+
+def test_moe_fp16_export_and_engine_inference(tmp_path: Path) -> None:
+    tok = CodeTokenizer.train(
+        ["def sum_even(nums):\n    return sum(x for x in nums if x % 2 == 0)\n"] * 10,
+        vocab_size=320,
+        min_frequency=1,
+    )
+    tok_path = tmp_path / "tokenizer.json"
+    tok.save(tok_path)
+
+    cfg = LloaveceConfig(
+        vocab_size=tok.vocab_size,
+        dim=64,
+        n_layers=2,
+        n_heads=4,
+        n_kv_heads=2,
+        hidden_dim=128,
+        max_seq_len=128,
+        use_moe=True,
+        n_routed_experts=4,
+        n_experts_per_tok=2,
+        expert_hidden_dim=64,
+        use_shared_expert=True,
+    )
+    model = LloaveceModel(cfg)
+    ckpt_path = tmp_path / "moe.pt"
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
+    save_checkpoint(ckpt_path, model, opt, step=1, loss=1.0)
+
+    export_dir = export_model(ckpt_path, tok_path, tmp_path / "exported_fp16", precision="fp16")
+    engine = LloaveceEngine(export_dir, device="cpu")
+    assert engine.config.use_moe is True
+
+    msgs = [{"role": "user", "content": "def sum_even(nums):"}]
+    single = engine.chat(msgs, max_new_tokens=8, temperature=0.0)
+    streamed = "".join(engine.stream_chat(msgs, max_new_tokens=8, temperature=0.0))
+    batched = engine.chat_batch(msgs, num_samples=3, max_new_tokens=8, temperature=0.5)
+
+    assert isinstance(single, str)
+    assert streamed == single
+    assert len(batched) == 3
+
+
+class _MockDebateEngine:
+    """Engine determinístico para testar o fluxo Propositores -> Sandbox -> Crítico -> Refinador."""
+
+    def __init__(self, refine_fixes_bug: bool = True) -> None:
+        self.refine_fixes_bug = refine_fixes_bug
+        self.critic_saw_traceback = False
+
+    def chat(self, messages: list[dict[str, str]], **kwargs) -> str:
+        sys_msg = messages[0]["content"]
+        user_msg = messages[-1]["content"]
+        if "Adversarial QA" in sys_msg:
+            return "```python\nassert sum_even([1, 2, 3, 4]) == 6\nassert sum_even([]) == 0\n```"
+        if "Reviewer" in sys_msg:
+            if "AssertionError" in user_msg:
+                self.critic_saw_traceback = True
+            return "- Bug: soma todos os elementos sem filtrar pares (`x % 2 == 0`)."
+        # Propositor algorítmico determinístico (comete bug lógico intencional na Rodada 1)
+        return "```python\ndef sum_even(nums):\n    return sum(nums)\n```"
+
+    def chat_batch(self, messages: list[dict[str, str]], num_samples: int = 2, **kwargs) -> list[str]:
+        sys_msg = messages[0]["content"]
+        if "Refiner" in sys_msg:
+            if self.refine_fixes_bug:
+                return [
+                    "```python\ndef sum_even(nums):\n    return sum(x for x in nums if x % 2 == 0)\n```",
+                    "```python\ndef sum_even(nums):\n    return sum(nums)\n```",
+                ][:num_samples]
+            # Simula refinador quebrado para testar a garantia monotônica
+            return ["```python\ndef sum_even(nums):\n    return ((((\n```"] * num_samples
+        # Propositores defensivo / idiomático falhando na Rodada 1
+        return [
+            "```python\ndef sum_even(nums):\n    return len(nums)\n```",
+            "```python\ndef sum_even(nums):\n    se len(nums) == 0: retornar 0\n```",
+        ][:num_samples]
+
+
+def test_multi_agent_debate_recovers_via_critic_and_sandbox() -> None:
+    mock_eng = _MockDebateEngine(refine_fixes_bug=True)
+    debate = MultiAgentDebate(mock_eng, max_rounds=2, refine_samples=2)
+
+    prompt = "def sum_even(nums: list[int]) -> int:\n    \"\"\"Soma pares.\"\"\"\n"
+    tests = "assert sum_even([1, 2, 3, 4]) == 6\nassert sum_even([]) == 0\n"
+    res = debate.solve(task_prompt=prompt, tests=tests, code_prefix=prompt)
+
+    assert res.passed is True
+    assert res.syntax_error is False
+    assert res.rounds_used == 2
+    assert res.winning_role == "refiner"
+    assert mock_eng.critic_saw_traceback is True
+    assert res.dpo_pair is not None
+    assert "x % 2 == 0" in res.dpo_pair["chosen"]
+
+    # Testa modo aberto (sem testes fornecidos -> QA Adversário gera asserts)
+    res_open = debate.solve(task_prompt=prompt, tests="", code_prefix=prompt)
+    assert res_open.passed is True
+    assert "assert sum_even" in res_open.tests_used
+
+    # Testa evaluate_model_debate
+    metrics = evaluate_model_debate(
+        mock_eng,
+        tasks=[CodeEvalTask(name="sum_even", prompt=prompt, tests=tests)],
+        max_rounds=2,
+        refine_samples=2,
+    )
+    assert metrics["passed"] == 1
+    assert metrics["pass_at_1"] == 1.0
+
+
+def test_multi_agent_debate_monotonic_never_regresses() -> None:
+    mock_eng = _MockDebateEngine(refine_fixes_bug=False)
+    debate = MultiAgentDebate(mock_eng, max_rounds=2, refine_samples=2)
+
+    prompt = "def sum_even(nums: list[int]) -> int:\n    \"\"\"Soma pares.\"\"\"\n"
+    tests = "assert sum_even([1, 2, 3, 4]) == 6\n"
+    res = debate.solve(task_prompt=prompt, tests=tests, code_prefix=prompt)
+
+    assert res.passed is False
+    # Mantém candidato compilável da Rodada 1 em vez de aceitar o SyntaxError da Rodada 2
+    assert res.syntax_error is False
+    assert "return sum(nums)" in res.code or "return len(nums)" in res.code
+
+
+def test_ptbr_pseudocode_filter_catches_retornar() -> None:
+    assert has_valid_python_blocks("```python\ndef f(x):\n    retornar x + 1\n```") is False
+    assert (
+        has_valid_python_blocks(
+            "Vamos retornar o dobro do número em Python:\n```python\ndef f(x):\n    return x * 2\n```"
+        )
+        is True
+    )

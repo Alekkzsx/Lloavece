@@ -24,12 +24,29 @@ class LloaveceConfig:
     dropout: float = 0.0
     tie_word_embeddings: bool = True
     use_qk_norm: bool = True
+    # Configuração nativa de Mixture-of-Experts (use_moe=False mantém 100% compatibilidade densa)
+    use_moe: bool = False
+    n_routed_experts: int = 8
+    n_experts_per_tok: int = 2
+    expert_hidden_dim: int = 1024
+    use_shared_expert: bool = True
+    aux_loss_coef: float = 0.01
 
     def __post_init__(self) -> None:
         if self.dim % self.n_heads != 0:
             raise ValueError(f"dim ({self.dim}) deve ser divisível por n_heads ({self.n_heads})")
         if self.n_heads % self.n_kv_heads != 0:
             raise ValueError(f"n_heads ({self.n_heads}) deve ser divisível por n_kv_heads ({self.n_kv_heads})")
+        if self.use_moe:
+            if self.n_routed_experts < 1:
+                raise ValueError(f"n_routed_experts ({self.n_routed_experts}) deve ser >= 1")
+            if not (1 <= self.n_experts_per_tok <= self.n_routed_experts):
+                raise ValueError(
+                    f"n_experts_per_tok ({self.n_experts_per_tok}) deve estar entre 1 e "
+                    f"n_routed_experts ({self.n_routed_experts})"
+                )
+            if self.expert_hidden_dim < 1:
+                raise ValueError(f"expert_hidden_dim ({self.expert_hidden_dim}) deve ser >= 1")
 
     @property
     def head_dim(self) -> int:

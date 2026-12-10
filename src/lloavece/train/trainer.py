@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import os
 from pathlib import Path
 
 import torch
 from torch.utils.data import DataLoader, Dataset
 
 from lloavece.model.config import LloaveceConfig
-from lloavece.model.transformer import LloaveceModel
+from lloavece.model.transformer import LloaveceModel, MoEFeedForward
 
 
 @dataclass
@@ -32,6 +33,7 @@ class TrainConfig:
     gradient_checkpointing: bool = True
     freeze_layer_indices: tuple[int, ...] = ()
     freeze_embeddings: bool = False
+    freeze_non_moe: bool = False
     num_workers: int = 0
 
 
@@ -74,6 +76,7 @@ def save_checkpoint(
     loss: float,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".pt.tmp")
     torch.save(
         {
             "step": step,
@@ -82,8 +85,9 @@ def save_checkpoint(
             "model_state": model.state_dict(),
             "optimizer_state": optimizer.state_dict(),
         },
-        path,
+        tmp_path,
     )
+    os.replace(tmp_path, path)
 
 
 def train_model(
@@ -103,19 +107,29 @@ def train_model(
         init_ckpt = torch.load(init_weights_from, map_location=device, weights_only=False)
         model.load_state_dict(init_ckpt["model_state"])
 
-    # Congelamento seletivo (Block Expansion warmup): preserva camadas originais intactas
-    for p in model.parameters():
-        p.requires_grad = True
-    if train_cfg.freeze_embeddings:
-        for p in model.embed_tokens.parameters():
+    # Congelamento seletivo: preserva base original intacta (Block Expansion ou MoE Router/Experts Warmup)
+    if train_cfg.freeze_non_moe:
+        for p in model.parameters():
             p.requires_grad = False
-        if not model.config.tie_word_embeddings:
-            for p in model.lm_head.parameters():
+        for layer in model.layers:
+            if isinstance(layer.ffn, MoEFeedForward):
+                for p in layer.ffn.router.parameters():
+                    p.requires_grad = True
+                for p in layer.ffn.experts.parameters():
+                    p.requires_grad = True
+    else:
+        for p in model.parameters():
+            p.requires_grad = True
+        if train_cfg.freeze_embeddings:
+            for p in model.embed_tokens.parameters():
                 p.requires_grad = False
-    for idx in train_cfg.freeze_layer_indices:
-        if 0 <= idx < len(model.layers):
-            for p in model.layers[idx].parameters():
-                p.requires_grad = False
+            if not model.config.tie_word_embeddings:
+                for p in model.lm_head.parameters():
+                    p.requires_grad = False
+        for idx in train_cfg.freeze_layer_indices:
+            if 0 <= idx < len(model.layers):
+                for p in model.layers[idx].parameters():
+                    p.requires_grad = False
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     if not trainable_params:
@@ -198,7 +212,11 @@ def train_model(
             avg = running_loss / (1 if step == start_step else train_cfg.log_every)
             if step != start_step:
                 running_loss = 0.0
-            print(f"[Lloavece] step {step + 1}/{train_cfg.max_steps} | loss={avg:.4f} | lr={lr:.2e}", flush=True)
+            aux_info = f" | aux={model.last_aux_loss:.3f}" if model.config.use_moe else ""
+            print(
+                f"[Lloavece] step {step + 1}/{train_cfg.max_steps} | loss={avg:.4f}{aux_info} | lr={lr:.2e}",
+                flush=True,
+            )
 
         if (step + 1) % train_cfg.save_every == 0:
             save_checkpoint(last_ckpt, model, optimizer, step + 1, step_loss)

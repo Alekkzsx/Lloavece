@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import re
 import subprocess
@@ -62,12 +62,12 @@ def evaluate_candidates_parallel(
     workers = min(max_workers, len(codes))
     if workers <= 1:
         return [run_code_with_feedback(c, tests, timeout=timeout) for c in codes]
-    with ProcessPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(_eval_one, [(c, tests, timeout) for c in codes]))
 
 
 _BROKEN_PT_PSEUDOCODE_RE = re.compile(
-    r"(\bse\s+[a-zA-Z_]\w*|\bsenão\s*:|\bentão\s*:|\benquanto\s+[a-zA-Z_(]|\bretorne\s+|\bfunção\s+|\bimprima\s*\()",
+    r"(\bse\s+[a-zA-Z_]\w*|\bsenão\s*:|\bentão\s*:|\benquanto\s+[a-zA-Z_(]|\bretorne\s+|\bretornar\s+|\bfunção\s+|\bimprima\s*\()",
     re.IGNORECASE,
 )
 _PY_FENCE_RE = re.compile(r"```python\s*(.*?)```", re.DOTALL | re.IGNORECASE)

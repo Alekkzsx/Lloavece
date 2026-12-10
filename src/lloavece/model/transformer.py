@@ -134,26 +134,81 @@ class GroupedQueryAttention(nn.Module):
 class SwiGLU(nn.Module):
     """MLP com ativação SwiGLU."""
 
-    def __init__(self, config: LloaveceConfig) -> None:
+    def __init__(self, config: LloaveceConfig, hidden_dim: int | None = None) -> None:
         super().__init__()
-        self.w_gate = nn.Linear(config.dim, config.hidden_dim, bias=False)
-        self.w_up = nn.Linear(config.dim, config.hidden_dim, bias=False)
-        self.w_down = nn.Linear(config.hidden_dim, config.dim, bias=False)
+        h_dim = hidden_dim if hidden_dim is not None else config.hidden_dim
+        self.w_gate = nn.Linear(config.dim, h_dim, bias=False)
+        self.w_up = nn.Linear(config.dim, h_dim, bias=False)
+        self.w_down = nn.Linear(h_dim, config.dim, bias=False)
         self.dropout = nn.Dropout(config.dropout) if config.dropout > 0 else nn.Identity()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.dropout(self.w_down(F.silu(self.w_gate(x)) * self.w_up(x)))
 
 
-class TransformerBlock(nn.Module):
-    """Um bloco Transformer pré-normalizado (RMSNorm + GQA + SwiGLU)."""
+class MoEFeedForward(nn.Module):
+    """Fine-Grained Mixture-of-Experts com Shared Expert e Load-Balancing Loss (100% do zero)."""
 
     def __init__(self, config: LloaveceConfig) -> None:
         super().__init__()
+        self.dim = config.dim
+        self.n_experts = config.n_routed_experts
+        self.top_k = config.n_experts_per_tok
+        self.use_shared_expert = config.use_shared_expert
+
+        self.shared_expert: SwiGLU | None = (
+            SwiGLU(config, hidden_dim=config.hidden_dim) if config.use_shared_expert else None
+        )
+        self.router = nn.Linear(config.dim, config.n_routed_experts, bias=False)
+        self.experts = nn.ModuleList(
+            [SwiGLU(config, hidden_dim=config.expert_hidden_dim) for _ in range(config.n_routed_experts)]
+        )
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        bsz, seq_len, dim = x.shape
+        x_flat = x.reshape(-1, dim)
+        n_tokens = x_flat.shape[0]
+
+        router_logits = self.router(x_flat)
+        router_probs = F.softmax(router_logits.float(), dim=-1)
+        top_vals, top_idx = torch.topk(router_probs, k=self.top_k, dim=-1)
+        top_weights = (top_vals / top_vals.sum(dim=-1, keepdim=True).clamp_min(1e-9)).to(x_flat.dtype)
+
+        # Switch-style auxiliary load-balancing loss: N * sum_i(f_i * P_i) (~1.0 em carga uniforme)
+        expert_counts = F.one_hot(top_idx, num_classes=self.n_experts).sum(dim=1).float()
+        f_i = expert_counts.sum(dim=0) / max(1, n_tokens * self.top_k)
+        p_i = router_probs.mean(dim=0)
+        aux_loss = self.n_experts * torch.sum(f_i * p_i)
+
+        # Despacho esparso por especialista (apenas N iterações; especialistas vazios são pulados)
+        routed_out = torch.zeros_like(x_flat)
+        for expert_idx, expert in enumerate(self.experts):
+            token_idx, slot_idx = torch.where(top_idx == expert_idx)
+            if token_idx.numel() == 0:
+                continue
+            expert_in = x_flat.index_select(0, token_idx)
+            expert_out = expert(expert_in)
+            weights = top_weights[token_idx, slot_idx].unsqueeze(-1)
+            routed_out.index_add_(0, token_idx, (expert_out * weights).to(routed_out.dtype))
+
+        if self.shared_expert is not None:
+            out = self.shared_expert(x_flat) + routed_out
+        else:
+            out = routed_out
+
+        return out.view(bsz, seq_len, dim), aux_loss
+
+
+class TransformerBlock(nn.Module):
+    """Um bloco Transformer pré-normalizado (RMSNorm + GQA + SwiGLU ou MoEFeedForward)."""
+
+    def __init__(self, config: LloaveceConfig) -> None:
+        super().__init__()
+        self.use_moe = config.use_moe
         self.attn_norm = RMSNorm(config.dim, eps=config.norm_eps)
         self.attn = GroupedQueryAttention(config)
         self.ffn_norm = RMSNorm(config.dim, eps=config.norm_eps)
-        self.ffn = SwiGLU(config)
+        self.ffn: nn.Module = MoEFeedForward(config) if config.use_moe else SwiGLU(config)
 
     def forward(
         self,
@@ -161,11 +216,17 @@ class TransformerBlock(nn.Module):
         cos: torch.Tensor,
         sin: torch.Tensor,
         kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor], torch.Tensor | None]:
         h, new_cache = self.attn(self.attn_norm(x), cos, sin, kv_cache=kv_cache)
         x = x + h
-        x = x + self.ffn(self.ffn_norm(x))
-        return x, new_cache
+        ffn_in = self.ffn_norm(x)
+        if self.use_moe:
+            ffn_out, aux_loss = self.ffn(ffn_in)
+        else:
+            ffn_out = self.ffn(ffn_in)
+            aux_loss = None
+        x = x + ffn_out
+        return x, new_cache, aux_loss
 
 
 class LloaveceModel(nn.Module):
@@ -186,6 +247,7 @@ class LloaveceModel(nn.Module):
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
         self.gradient_checkpointing = False
+        self.last_aux_loss: float = 0.0
 
         self.apply(self._init_weights)
 
@@ -197,6 +259,18 @@ class LloaveceModel(nn.Module):
 
     def count_parameters(self) -> int:
         return sum(p.numel() for p in self.parameters())
+
+    def count_active_parameters(self) -> int:
+        """Retorna parâmetros ativos por token (idêntico ao total em modelos densos)."""
+        total = self.count_parameters()
+        if not self.config.use_moe:
+            return total
+        inactive = 0
+        for layer in self.layers:
+            if isinstance(layer.ffn, MoEFeedForward) and layer.ffn.experts:
+                per_expert = sum(p.numel() for p in layer.ffn.experts[0].parameters())
+                inactive += (layer.ffn.n_experts - layer.ffn.top_k) * per_expert
+        return total - inactive
 
     def forward(
         self,
@@ -220,6 +294,7 @@ class LloaveceModel(nn.Module):
         sin = self.rope_sin[start_pos : start_pos + seq_len]
 
         new_caches: list[tuple[torch.Tensor, torch.Tensor]] = []
+        aux_losses: list[torch.Tensor] = []
         for idx, layer in enumerate(self.layers):
             layer_cache = kv_caches[idx] if kv_caches is not None else None
             if (
@@ -228,13 +303,26 @@ class LloaveceModel(nn.Module):
                 and layer_cache is None
                 and (x.requires_grad or any(p.requires_grad for p in layer.parameters()))
             ):
-                def _layer_fn(hidden: torch.Tensor, _layer: TransformerBlock = layer) -> torch.Tensor:
-                    out, _ = _layer(hidden, cos, sin, kv_cache=None)
-                    return out
+                if layer.use_moe:
+                    def _moe_layer_fn(
+                        hidden: torch.Tensor, _layer: TransformerBlock = layer
+                    ) -> tuple[torch.Tensor, torch.Tensor]:
+                        out, _, layer_aux = _layer(hidden, cos, sin, kv_cache=None)
+                        assert layer_aux is not None
+                        return out, layer_aux
 
-                x = checkpoint(_layer_fn, x, use_reentrant=False)
+                    x, layer_aux = checkpoint(_moe_layer_fn, x, use_reentrant=False)
+                    aux_losses.append(layer_aux)
+                else:
+                    def _dense_layer_fn(hidden: torch.Tensor, _layer: TransformerBlock = layer) -> torch.Tensor:
+                        out, _, _ = _layer(hidden, cos, sin, kv_cache=None)
+                        return out
+
+                    x = checkpoint(_dense_layer_fn, x, use_reentrant=False)
             else:
-                x, updated_cache = layer(x, cos, sin, kv_cache=layer_cache)
+                x, updated_cache, layer_aux = layer(x, cos, sin, kv_cache=layer_cache)
+                if layer_aux is not None:
+                    aux_losses.append(layer_aux)
                 if use_cache:
                     new_caches.append(updated_cache)
 
@@ -248,6 +336,13 @@ class LloaveceModel(nn.Module):
                 targets.view(-1),
                 ignore_index=-100,
             )
+            if aux_losses:
+                mean_aux = torch.stack(aux_losses).mean()
+                self.last_aux_loss = float(mean_aux.detach().item())
+                if self.config.aux_loss_coef > 0:
+                    loss = loss + self.config.aux_loss_coef * mean_aux.to(loss.dtype)
+            else:
+                self.last_aux_loss = 0.0
 
         return logits, loss, new_caches
 

@@ -7,8 +7,9 @@ from pathlib import Path
 
 import uvicorn
 
+from lloavece.agent.debate import MultiAgentDebate
 from lloavece.agent.loop import CodingAgent
-from lloavece.eval_code import evaluate_model
+from lloavece.eval_code import evaluate_model, evaluate_model_debate
 from lloavece.model.config import LloaveceConfig
 from lloavece.prompts import CHAT_SYSTEM_PROMPT
 from lloavece.model.transformer import LloaveceModel
@@ -88,6 +89,15 @@ def main(argv: list[str] | None = None) -> int:
     # 9. eval
     p_eval = sub.add_parser("eval", help="Roda benchmark Lloavece-Eval (pass@1)")
     p_eval.add_argument("--model", required=True)
+    p_eval.add_argument("--debate", action="store_true", help="Ativa Multi-Agent Debate ancorado em Sandbox")
+    p_eval.add_argument("--rounds", type=int, default=2, help="Número máximo de rodadas de debate")
+
+    # 10. debate
+    p_deb = sub.add_parser("debate", help="Resolve uma tarefa de código via Multi-Agent Debate + Sandbox")
+    p_deb.add_argument("--model", required=True)
+    p_deb.add_argument("--goal", required=True, help="Descrição ou assinatura da tarefa Python")
+    p_deb.add_argument("--tests", default="", help="Asserts Python opcionais para validação no Sandbox")
+    p_deb.add_argument("--rounds", type=int, default=2, help="Número máximo de rodadas de debate")
 
     args = parser.parse_args(argv)
 
@@ -176,11 +186,30 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "eval":
         engine = LloaveceEngine(args.model)
-        metrics = evaluate_model(engine)
+        if args.debate:
+            metrics = evaluate_model_debate(engine, max_rounds=args.rounds)
+            print(
+                f"Lloavece-Eval (Multi-Agent Debate): passed={metrics['passed']}/{metrics['total']} "
+                f"| pass@1={metrics['pass_at_1']:.2%} | syntax_errors={metrics['syntax_errors']} "
+                f"| avg_rounds={metrics['avg_rounds']:.2f}"
+            )
+        else:
+            metrics = evaluate_model(engine)
+            print(
+                f"Lloavece-Eval: passed={metrics['passed']}/{metrics['total']} "
+                f"| pass@1={metrics['pass_at_1']:.2%} | syntax_errors={metrics['syntax_errors']}"
+            )
+        return 0
+
+    if args.command == "debate":
+        engine = LloaveceEngine(args.model)
+        debate = MultiAgentDebate(engine, max_rounds=args.rounds)
+        res = debate.solve(task_prompt=args.goal, tests=args.tests)
         print(
-            f"Lloavece-Eval: passed={metrics['passed']}/{metrics['total']} "
-            f"| pass@1={metrics['pass_at_1']:.2%} | syntax_errors={metrics['syntax_errors']}"
+            f"[Lloavece Debate] winner={res.winning_role} | passed={res.passed} "
+            f"| rounds={res.rounds_used} | tested={res.candidates_tested}\n"
         )
+        print(res.code)
         return 0
 
     return 1
