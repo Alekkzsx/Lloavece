@@ -30,7 +30,12 @@ from lloavece.self_improve.sandbox import has_valid_python_blocks, is_clean_sft_
 from lloavece.tokenizer.bpe import CodeTokenizer
 from lloavece.train.dataset import BinaryTokenDataset, SFTDataset
 from lloavece.train.export import export_model
-from lloavece.train.trainer import TrainConfig, load_model_from_checkpoint, train_model
+from lloavece.train.trainer import (
+    TrainConfig,
+    find_latest_checkpoint,
+    load_model_from_checkpoint,
+    train_model,
+)
 
 
 def _build_clean_bilingual_sft(
@@ -161,7 +166,7 @@ def main() -> None:
         )
         model = load_model_from_checkpoint(init_moe_ckpt)
         ds_pre = BinaryTokenDataset(pretrain_bin, seq_len=min(args.seq_len, model.config.max_seq_len), vocab_size=tok.vocab_size)
-        p1_resume = p1_dir / "latest.pt"
+        p1_resume = find_latest_checkpoint(p1_dir)
         p1_final = train_model(
             model,
             ds_pre,
@@ -179,7 +184,7 @@ def main() -> None:
                 gradient_checkpointing=use_grad_ckpt,
                 freeze_non_moe=True,
             ),
-            resume_from=p1_resume if p1_resume.exists() else None,
+            resume_from=p1_resume,
         )
     else:
         print(f"\n[2/5] Fase 1 já concluída em {p1_final}", flush=True)
@@ -196,7 +201,7 @@ def main() -> None:
         )
         model = load_model_from_checkpoint(p1_final)
         ds_pre = BinaryTokenDataset(pretrain_bin, seq_len=min(args.seq_len, model.config.max_seq_len), vocab_size=tok.vocab_size)
-        p2_resume = p2_dir / "latest.pt"
+        p2_resume = find_latest_checkpoint(p2_dir)
         p2_final = train_model(
             model,
             ds_pre,
@@ -214,7 +219,7 @@ def main() -> None:
                 gradient_checkpointing=use_grad_ckpt,
                 freeze_non_moe=False,
             ),
-            resume_from=p2_resume if p2_resume.exists() else None,
+            resume_from=p2_resume,
         )
     else:
         print(f"\n[3/5] Fase 2 já concluída em {p2_final}", flush=True)
@@ -235,7 +240,7 @@ def main() -> None:
         print(f"[4/5] Fase 3 — SFT Bilíngue Limpo ({args.sft_steps} passos)...", flush=True)
         model = load_model_from_checkpoint(p2_final)
         ds_sft = SFTDataset(clean_sft_jsonl, tok, seq_len=min(args.seq_len, model.config.max_seq_len))
-        p3_resume = p3_dir / "latest.pt"
+        p3_resume = find_latest_checkpoint(p3_dir)
         p3_final = train_model(
             model,
             ds_sft,
@@ -253,7 +258,7 @@ def main() -> None:
                 gradient_checkpointing=use_grad_ckpt,
                 freeze_non_moe=False,
             ),
-            resume_from=p3_resume if p3_resume.exists() else None,
+            resume_from=p3_resume,
         )
     else:
         print(f"[4/5] Fase 3 já concluída em {p3_final}", flush=True)

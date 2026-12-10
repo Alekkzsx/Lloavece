@@ -19,7 +19,7 @@ from lloavece.runtime.engine import LloaveceEngine
 from lloavece.self_improve.sandbox import has_valid_python_blocks
 from lloavece.tokenizer.bpe import CodeTokenizer
 from lloavece.train.export import export_model
-from lloavece.train.trainer import TrainConfig, save_checkpoint, train_model
+from lloavece.train.trainer import TrainConfig, find_latest_checkpoint, save_checkpoint, train_model
 
 
 class _TinySeqDataset(Dataset):
@@ -323,3 +323,42 @@ def test_ptbr_pseudocode_filter_catches_retornar() -> None:
         )
         is True
     )
+
+
+def test_checkpoint_resume_prefers_newer_step_and_strips_final_optimizer(tmp_path: Path) -> None:
+    cfg = _tiny_dense_config()
+    model = LloaveceModel(cfg)
+    ds = _TinySeqDataset(cfg.vocab_size)
+    out_dir = tmp_path / "ckpt_phase"
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
+
+    # Simula latest.pt travado em step=1 enquanto step_000003.pt avançou
+    save_checkpoint(out_dir / "latest.pt", model, opt, step=1, loss=1.5)
+    save_checkpoint(out_dir / "step_000003.pt", model, opt, step=3, loss=1.1)
+    # Simula step_000004.pt corrompido (ex.: queda no meio do copy)
+    (out_dir / "step_000004.pt").write_bytes(b"corrupted-bytes")
+
+    resolved = find_latest_checkpoint(out_dir)
+    assert resolved == out_dir / "step_000004.pt"
+
+    final_path = train_model(
+        model,
+        ds,
+        TrainConfig(
+            output_dir=str(out_dir),
+            batch_size=2,
+            grad_accum_steps=1,
+            max_steps=5,
+            save_every=2,
+            log_every=1,
+            gradient_checkpointing=False,
+        ),
+        resume_from=out_dir / "latest.pt",
+    )
+    assert final_path == out_dir / "final.pt"
+    assert final_path.exists()
+    final_ckpt = torch.load(final_path, map_location="cpu", weights_only=False)
+    assert final_ckpt["step"] == 5
+    assert "optimizer_state" not in final_ckpt
+    assert not (out_dir / "latest.pt").exists()
+    assert not any(out_dir.glob("step_*.pt"))

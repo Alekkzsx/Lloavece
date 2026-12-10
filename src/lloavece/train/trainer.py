@@ -6,6 +6,10 @@ from dataclasses import dataclass
 import math
 import os
 from pathlib import Path
+import re
+import shutil
+import tempfile
+import time
 
 import torch
 from torch.utils.data import DataLoader, Dataset
@@ -68,26 +72,135 @@ def _compute_lr(step: int, cfg: TrainConfig) -> float:
     return cfg.min_lr + coeff * (cfg.learning_rate - cfg.min_lr)
 
 
+_STEP_CKPT_RE = re.compile(r"^step_(\d+)\.pt$")
+
+
+def _is_fuse_mount(path: Path) -> bool:
+    return str(path).startswith("/content/drive")
+
+
 def save_checkpoint(
     path: Path,
     model: LloaveceModel,
     optimizer: torch.optim.Optimizer,
     step: int,
     loss: float,
+    *,
+    include_optimizer: bool = True,
 ) -> None:
+    """Salva checkpoint via disco local (/tmp) antes de copiar para evitar travamentos no DriveFS."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(".pt.tmp")
-    torch.save(
-        {
-            "step": step,
-            "loss": loss,
-            "model_config": model.config.to_dict(),
-            "model_state": model.state_dict(),
-            "optimizer_state": optimizer.state_dict(),
-        },
-        tmp_path,
-    )
-    os.replace(tmp_path, path)
+    payload: dict[str, object] = {
+        "step": step,
+        "loss": loss,
+        "model_config": model.config.to_dict(),
+        "model_state": model.state_dict(),
+    }
+    if include_optimizer:
+        payload["optimizer_state"] = optimizer.state_dict()
+
+    fd, tmp_name = tempfile.mkstemp(prefix="lloavece_ckpt_", suffix=".pt")
+    os.close(fd)
+    local_tmp = Path(tmp_name)
+    try:
+        torch.save(payload, local_tmp)
+        if _is_fuse_mount(path):
+            shutil.copyfile(local_tmp, path)
+        else:
+            dest_tmp = path.with_suffix(".pt.tmp")
+            shutil.copyfile(local_tmp, dest_tmp)
+            os.replace(dest_tmp, path)
+    finally:
+        local_tmp.unlink(missing_ok=True)
+
+
+def find_latest_checkpoint(ckpt_dir: Path) -> Path | None:
+    """Retorna o checkpoint mais recente (step_XXXXXX.pt ou latest.pt) em um diretório."""
+    if not ckpt_dir.exists():
+        return None
+    step_files: list[tuple[int, Path]] = []
+    for entry in ckpt_dir.iterdir():
+        m = _STEP_CKPT_RE.match(entry.name)
+        if m and entry.is_file() and entry.stat().st_size > 0:
+            step_files.append((int(m.group(1)), entry))
+    step_files.sort(key=lambda item: item[0], reverse=True)
+    if step_files:
+        return step_files[0][1]
+    latest = ckpt_dir / "latest.pt"
+    if latest.exists() and latest.stat().st_size > 0:
+        return latest
+    return None
+
+
+def _save_periodic_checkpoints(
+    out_dir: Path,
+    model: LloaveceModel,
+    optimizer: torch.optim.Optimizer,
+    step_num: int,
+    loss: float,
+    keep_last: int = 2,
+) -> None:
+    t0 = time.monotonic()
+    step_path = out_dir / f"step_{step_num:06d}.pt"
+    save_checkpoint(step_path, model, optimizer, step_num, loss, include_optimizer=True)
+    latest_path = out_dir / "latest.pt"
+    shutil.copyfile(step_path, latest_path)
+
+    step_files: list[tuple[int, Path]] = []
+    for entry in out_dir.iterdir():
+        m = _STEP_CKPT_RE.match(entry.name)
+        if m and entry.is_file():
+            step_files.append((int(m.group(1)), entry))
+    step_files.sort(key=lambda item: item[0], reverse=True)
+    for _, old_path in step_files[keep_last:]:
+        old_path.unlink(missing_ok=True)
+
+    size_gb = step_path.stat().st_size / (1024**3)
+    dt = time.monotonic() - t0
+    print(f"[Lloavece] Checkpoint salvo: {step_path.name} ({size_gb:.2f} GB em {dt:.1f}s)", flush=True)
+
+
+def _load_best_resume_checkpoint(
+    resume_from: Path,
+    out_dir: Path,
+    device: torch.device,
+) -> tuple[dict[str, object], Path] | None:
+    step_files: list[tuple[int, Path]] = []
+    if out_dir.exists():
+        for entry in out_dir.iterdir():
+            m = _STEP_CKPT_RE.match(entry.name)
+            if m and entry.is_file() and entry.stat().st_size > 0:
+                step_files.append((int(m.group(1)), entry))
+    step_files.sort(key=lambda item: item[0], reverse=True)
+
+    best_ckpt: dict[str, object] | None = None
+    best_path: Path | None = None
+    best_step = -1
+
+    # Testa o step_XXXXXX.pt mais recente (e só cai para anteriores se estiver corrompido)
+    for _, cand in step_files:
+        try:
+            ckpt = torch.load(cand, map_location=device, weights_only=False)
+            best_ckpt = ckpt
+            best_path = cand
+            best_step = int(ckpt.get("step", 0))
+            break
+        except Exception as exc:
+            print(f"[Lloavece] Aviso: falha ao ler {cand.name} ({exc}); tentando anterior...", flush=True)
+
+    if resume_from.exists() and resume_from != best_path and resume_from.stat().st_size > 0:
+        try:
+            latest_ckpt = torch.load(resume_from, map_location=device, weights_only=False)
+            latest_step = int(latest_ckpt.get("step", 0))
+            if latest_step > best_step:
+                best_ckpt = latest_ckpt
+                best_path = resume_from
+        except Exception as exc:
+            print(f"[Lloavece] Aviso: falha ao ler {resume_from.name} ({exc}); mantendo melhor válido.", flush=True)
+
+    if best_ckpt is None or best_path is None:
+        return None
+    return best_ckpt, best_path
 
 
 def train_model(
@@ -143,12 +256,16 @@ def train_model(
     )
 
     start_step = 0
-    if resume_from is not None and Path(resume_from).exists():
-        ckpt = torch.load(resume_from, map_location=device, weights_only=False)
-        model.load_state_dict(ckpt["model_state"])
-        if "optimizer_state" in ckpt:
-            optimizer.load_state_dict(ckpt["optimizer_state"])
-        start_step = int(ckpt.get("step", 0))
+    out_dir = Path(train_cfg.output_dir)
+    if resume_from is not None:
+        loaded = _load_best_resume_checkpoint(Path(resume_from), out_dir, device)
+        if loaded is not None:
+            ckpt, loaded_path = loaded
+            model.load_state_dict(ckpt["model_state"])
+            if "optimizer_state" in ckpt:
+                optimizer.load_state_dict(ckpt["optimizer_state"])
+            start_step = int(ckpt.get("step", 0))
+            print(f"[Lloavece] Retomando de {loaded_path.name} (step={start_step})", flush=True)
 
     use_amp = device.type == "cuda" and amp_dtype in (torch.float16, torch.bfloat16)
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and amp_dtype == torch.float16))
@@ -219,11 +336,14 @@ def train_model(
             )
 
         if (step + 1) % train_cfg.save_every == 0:
-            save_checkpoint(last_ckpt, model, optimizer, step + 1, step_loss)
+            _save_periodic_checkpoints(out_dir, model, optimizer, step + 1, step_loss)
 
     final_ckpt = out_dir / "final.pt"
-    save_checkpoint(final_ckpt, model, optimizer, train_cfg.max_steps, step_loss)
-    save_checkpoint(last_ckpt, model, optimizer, train_cfg.max_steps, step_loss)
+    last_loss = step_loss if start_step < train_cfg.max_steps else 0.0
+    save_checkpoint(final_ckpt, model, optimizer, train_cfg.max_steps, last_loss, include_optimizer=False)
+    for entry in out_dir.iterdir():
+        if entry.name == "latest.pt" or _STEP_CKPT_RE.match(entry.name):
+            entry.unlink(missing_ok=True)
     return final_ckpt
 
 
