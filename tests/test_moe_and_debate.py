@@ -7,7 +7,7 @@ import torch
 from torch.utils.data import Dataset
 
 from lloavece.agent.debate import MultiAgentDebate
-from lloavece.eval_code import CodeEvalTask, evaluate_model_debate
+from lloavece.eval_code import CodeEvalTask, evaluate_model, evaluate_model_debate
 from lloavece.model.config import LloaveceConfig
 from lloavece.model.moe_upcycle import (
     upcycle_checkpoint_to_moe,
@@ -18,7 +18,9 @@ from lloavece.model.transformer import LloaveceModel, MoEFeedForward
 from lloavece.runtime.engine import LloaveceEngine
 from lloavece.self_improve.sandbox import has_valid_python_blocks
 from lloavece.tokenizer.bpe import CodeTokenizer
+from lloavece.train.dpo import DPOConfig, DPOPairDataset, train_dpo
 from lloavece.train.export import export_model
+from lloavece.train.hardware import detect_gpu_profile
 from lloavece.train.trainer import TrainConfig, find_latest_checkpoint, save_checkpoint, train_model
 
 
@@ -362,3 +364,134 @@ def test_checkpoint_resume_prefers_newer_step_and_strips_final_optimizer(tmp_pat
     assert "optimizer_state" not in final_ckpt
     assert not (out_dir / "latest.pt").exists()
     assert not any(out_dir.glob("step_*.pt"))
+
+
+def test_generate_prompts_batch_matches_single_greedy_for_dense_and_moe(tmp_path: Path) -> None:
+    torch.manual_seed(7)
+    dense = LloaveceModel(_tiny_dense_config())
+    moe = upcycle_dense_to_moe(dense, n_routed_experts=4, n_experts_per_tok=2, expert_hidden_dim=64)
+    # Perturba levemente pesos dos experts para garantir roteamento não-uniforme no MoE
+    for layer in moe.layers:
+        if isinstance(layer.ffn, MoEFeedForward):
+            with torch.no_grad():
+                layer.ffn.router.weight.add_(0.05 * torch.randn_like(layer.ffn.router.weight))
+                layer.ffn.experts[0].w_down.weight.add_(0.02 * torch.randn_like(layer.ffn.experts[0].w_down.weight))
+
+    prompts = [[5, 12, 33], [9, 17, 25, 41, 60, 72, 88, 99, 105]]
+    for model in (dense, moe):
+        model.eval()
+        expected_a = model.generate(prompts[0], max_new_tokens=6, temperature=0.0, repetition_penalty=1.0)
+        expected_b = model.generate(prompts[1], max_new_tokens=6, temperature=0.0, repetition_penalty=1.0)
+        grouped = model.generate_prompts_batch(
+            prompts,
+            samples_per_prompt=2,
+            max_new_tokens=6,
+            temperature=0.0,
+            repetition_penalty=1.0,
+            pad_token_id=0,
+        )
+        assert len(grouped) == 2
+        assert grouped[0] == [expected_a, expected_a]
+        assert grouped[1] == [expected_b, expected_b]
+
+
+def test_hardware_profile_selection_and_batched_eval(tmp_path: Path) -> None:
+    p80 = detect_gpu_profile("auto", vram_gb_override=80.0, device_name_override="A100-80GB")
+    p40 = detect_gpu_profile("auto", vram_gb_override=40.0, device_name_override="A100-40GB")
+    pl4 = detect_gpu_profile("auto", vram_gb_override=22.5, device_name_override="L4")
+    pcpu = detect_gpu_profile("auto", vram_gb_override=0.0, device_name_override="CPU")
+
+    assert p80.name == "a100_80" and p80.gradient_checkpointing is False and p80.rft_batch_size == 16
+    assert p80.rollout_prompt_batch == 8 and p80.eval_prompt_batch == 20
+    assert p40.name == "a100_40" and p40.gradient_checkpointing is False and p40.rft_batch_size == 8
+    assert pl4.name == "l4" and pl4.gradient_checkpointing is True and pl4.rft_batch_size == 4
+    assert pcpu.name == "cpu" and pcpu.eval_prompt_batch == 1
+
+    tok = CodeTokenizer.train(["def f(x):\n    return x\n" * 6], vocab_size=300, min_frequency=1)
+    tok_path = tmp_path / "tokenizer.json"
+    tok.save(tok_path)
+    cfg = LloaveceConfig(
+        vocab_size=tok.vocab_size,
+        dim=64,
+        n_layers=2,
+        n_heads=4,
+        n_kv_heads=2,
+        hidden_dim=128,
+        max_seq_len=128,
+        use_moe=True,
+        n_routed_experts=4,
+        n_experts_per_tok=2,
+        expert_hidden_dim=64,
+    )
+    model = LloaveceModel(cfg)
+    ckpt = tmp_path / "moe.pt"
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
+    save_checkpoint(ckpt, model, opt, step=1, loss=1.0)
+    exp = export_model(ckpt, tok_path, tmp_path / "moe_fp16", precision="fp16")
+    eng = LloaveceEngine(exp, device="cpu")
+
+    tasks = [
+        CodeEvalTask(name="t1", prompt="def f(x):\n", tests="assert True"),
+        CodeEvalTask(name="t2", prompt="def g(a, b):\n    \"\"\"doc\"\"\"\n", tests="assert False"),
+    ]
+    res1 = evaluate_model(eng, tasks=tasks, max_new_tokens=6, batch_size=1)
+    res2 = evaluate_model(eng, tasks=tasks, max_new_tokens=6, batch_size=2)
+    assert res1 == res2
+
+
+def test_dpo_precompute_and_step_resume(tmp_path: Path) -> None:
+    import json
+
+    tok = CodeTokenizer.train(["def add(a, b): return a + b\n" * 4], vocab_size=300, min_frequency=1)
+    dpo_file = tmp_path / "dpo.jsonl"
+    pair = {
+        "prompt": [{"role": "user", "content": "Write add(a, b)"}],
+        "chosen": "```python\ndef add(a, b): return a + b\n```",
+        "rejected": "```python\ndef add(a, b): return a - b\n```",
+    }
+    dpo_file.write_text("\n".join(json.dumps(pair) for _ in range(4)) + "\n", encoding="utf-8")
+    ds = DPOPairDataset(dpo_file, tok, seq_len=64)
+
+    cfg = LloaveceConfig(
+        vocab_size=tok.vocab_size,
+        dim=32,
+        n_layers=2,
+        n_heads=4,
+        n_kv_heads=2,
+        hidden_dim=64,
+        max_seq_len=64,
+        use_moe=True,
+        n_routed_experts=4,
+        n_experts_per_tok=2,
+        expert_hidden_dim=32,
+    )
+    policy = LloaveceModel(cfg)
+    ref = LloaveceModel(cfg)
+    ref.load_state_dict(policy.state_dict())
+    ref_before = ref.layers[0].attn.wq.weight.detach().clone()
+
+    dpo_dir = tmp_path / "dpo_resume"
+    opt = torch.optim.AdamW(policy.parameters(), lr=1e-5)
+    save_checkpoint(dpo_dir / "step_000001.pt", policy, opt, step=1, loss=0.5)
+
+    final_ckpt = train_dpo(
+        policy,
+        ref,
+        ds,
+        DPOConfig(
+            output_dir=str(dpo_dir),
+            batch_size=2,
+            grad_accum_steps=1,
+            max_steps=3,
+            save_every=1,
+            log_every=1,
+            gradient_checkpointing=False,
+            precompute_ref_logprobs=True,
+        ),
+        resume_from=find_latest_checkpoint(dpo_dir),
+    )
+    assert final_ckpt == dpo_dir / "final.pt"
+    loaded = torch.load(final_ckpt, map_location="cpu", weights_only=False)
+    assert loaded["step"] == 3
+    assert "optimizer_state" not in loaded
+    assert torch.equal(ref_before, ref.layers[0].attn.wq.weight.detach())

@@ -108,16 +108,19 @@ def load_curriculum_challenges(
     limit: int = 400,
     seed: int = 42,
     extra_forbidden: set[str] | None = None,
+    include_acecode: bool = False,
 ) -> list[CodingChallenge]:
     """Carrega desafios com testes unitários reais em dificuldade progressiva."""
     challenges: list[CodingChallenge] = []
     seen_prompts: set[str] = set()
 
-    # Rodada 1 foca mais em educational_instruct (degrau 1); rodadas 2+ aumentam OpenCodeInstruct
-    edu_quota = int(limit * (0.65 if round_idx == 1 else 0.35))
-    oci_quota = limit - edu_quota
+    # Rodada 1 foca mais em educational_instruct (degrau 1); rodadas 2+ aumentam OpenCodeInstruct / AceCode
+    ace_quota = int(limit * 0.25) if (include_acecode and round_idx >= 2) else (int(limit * 0.15) if include_acecode else 0)
+    remaining = limit - ace_quota
+    edu_quota = int(remaining * (0.65 if round_idx == 1 else 0.35))
     skip_edu = (round_idx - 1) * 400
     skip_oci = (round_idx - 1) * 600
+    skip_ace = (round_idx - 1) * 300
 
     # 1. OpenCoder-LLM/opc-sft-stage2 (educational_instruct)
     try:
@@ -151,7 +154,40 @@ def load_curriculum_challenges(
     except Exception as exc:
         print(f"    -> Aviso ao carregar OpenCoder educational_instruct: {exc}")
 
-    # 2. nvidia/OpenCodeInstruct (com unit_tests reais)
+    # 2. TIGER-Lab/AceCode-87K (somente question + test_cases verificáveis, sem completions externas)
+    if ace_quota > 0:
+        try:
+            ds_ace = _load_streaming_first_split("TIGER-Lab/AceCode-87K")
+            skipped = 0
+            added = 0
+            for idx, row in enumerate(ds_ace):
+                if skipped < skip_ace:
+                    skipped += 1
+                    continue
+                inst = str(row.get("question") or "").strip()
+                tests = parse_unit_tests(row.get("test_cases"))
+                if not inst or not tests or is_contaminated(inst + "\n" + tests, extra_forbidden):
+                    continue
+                key = inst[:120].lower()
+                if key in seen_prompts:
+                    continue
+                seen_prompts.add(key)
+                challenges.append(
+                    CodingChallenge(
+                        task_id=f"ace_{row.get('id', idx)}",
+                        prompt=inst,
+                        tests=tests,
+                        difficulty="hard" if round_idx >= 2 else "medium",
+                        source="acecode_tests",
+                    )
+                )
+                added += 1
+                if added >= ace_quota:
+                    break
+        except Exception as exc:
+            print(f"    -> Aviso ao carregar AceCode-87K challenges: {exc}")
+
+    # 3. nvidia/OpenCodeInstruct (com unit_tests reais)
     try:
         ds_oci = _load_streaming_first_split("nvidia/OpenCodeInstruct")
         skipped = 0

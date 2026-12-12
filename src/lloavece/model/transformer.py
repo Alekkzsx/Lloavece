@@ -55,9 +55,16 @@ def apply_rope(
     sin: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Aplica RoPE em Q e K com shape [B, n_heads, T, head_dim]."""
-    # cos, sin: [T, head_dim // 2] -> [1, 1, T, head_dim // 2]
-    cos = cos.unsqueeze(0).unsqueeze(0).to(q.dtype)
-    sin = sin.unsqueeze(0).unsqueeze(0).to(q.dtype)
+    if cos.dim() == 2:
+        # [T, head_dim // 2] -> [1, 1, T, head_dim // 2]
+        cos = cos.unsqueeze(0).unsqueeze(0).to(q.dtype)
+        sin = sin.unsqueeze(0).unsqueeze(0).to(q.dtype)
+    elif cos.dim() == 3:
+        # [B, T, head_dim // 2] -> [B, 1, T, head_dim // 2]
+        cos = cos.unsqueeze(1).to(q.dtype)
+        sin = sin.unsqueeze(1).to(q.dtype)
+    else:
+        raise ValueError(f"Shape inválido para RoPE cos/sin: {tuple(cos.shape)}")
 
     def _rotate(x: torch.Tensor) -> torch.Tensor:
         x1 = x[..., : x.shape[-1] // 2]
@@ -91,6 +98,7 @@ class GroupedQueryAttention(nn.Module):
         cos: torch.Tensor,
         sin: torch.Tensor,
         kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        attn_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         bsz, seq_len, _ = x.shape
 
@@ -117,15 +125,25 @@ class GroupedQueryAttention(nn.Module):
             k_attn = k
             v_attn = v
 
-        is_causal = kv_cache is None and seq_len > 1
-        attn_out = F.scaled_dot_product_attention(
-            q,
-            k_attn,
-            v_attn,
-            attn_mask=None,
-            dropout_p=self.dropout if self.training else 0.0,
-            is_causal=is_causal,
-        )
+        if attn_mask is not None:
+            attn_out = F.scaled_dot_product_attention(
+                q,
+                k_attn,
+                v_attn,
+                attn_mask=attn_mask,
+                dropout_p=self.dropout if self.training else 0.0,
+                is_causal=False,
+            )
+        else:
+            is_causal = kv_cache is None and seq_len > 1
+            attn_out = F.scaled_dot_product_attention(
+                q,
+                k_attn,
+                v_attn,
+                attn_mask=None,
+                dropout_p=self.dropout if self.training else 0.0,
+                is_causal=is_causal,
+            )
 
         attn_out = attn_out.transpose(1, 2).contiguous().view(bsz, seq_len, self.n_heads * self.head_dim)
         return self.wo(attn_out), new_cache
@@ -180,16 +198,26 @@ class MoEFeedForward(nn.Module):
         p_i = router_probs.mean(dim=0)
         aux_loss = self.n_experts * torch.sum(f_i * p_i)
 
-        # Despacho esparso por especialista (apenas N iterações; especialistas vazios são pulados)
+        # Despacho ordenado em lote único (reduz N syncs por camada para apenas 1)
         routed_out = torch.zeros_like(x_flat)
-        for expert_idx, expert in enumerate(self.experts):
-            token_idx, slot_idx = torch.where(top_idx == expert_idx)
-            if token_idx.numel() == 0:
-                continue
-            expert_in = x_flat.index_select(0, token_idx)
-            expert_out = expert(expert_in)
-            weights = top_weights[token_idx, slot_idx].unsqueeze(-1)
-            routed_out.index_add_(0, token_idx, (expert_out * weights).to(routed_out.dtype))
+        if n_tokens > 0:
+            flat_idx = top_idx.reshape(-1)
+            flat_w = top_weights.reshape(-1, 1)
+            token_ids = torch.arange(n_tokens, device=x_flat.device).repeat_interleave(self.top_k)
+            counts = torch.bincount(flat_idx, minlength=self.n_experts).tolist()
+            order = torch.argsort(flat_idx, stable=True)
+            sorted_tok = token_ids.index_select(0, order)
+            sorted_w = flat_w.index_select(0, order)
+            sorted_in = x_flat.index_select(0, sorted_tok)
+            chunks_in = sorted_in.split(counts, dim=0)
+            chunks_tok = sorted_tok.split(counts, dim=0)
+            chunks_w = sorted_w.split(counts, dim=0)
+            for expert_idx, cnt in enumerate(counts):
+                if cnt == 0:
+                    continue
+                expert_out = self.experts[expert_idx](chunks_in[expert_idx])
+                weighted = (expert_out * chunks_w[expert_idx]).to(routed_out.dtype)
+                routed_out.index_add_(0, chunks_tok[expert_idx], weighted)
 
         if self.shared_expert is not None:
             out = self.shared_expert(x_flat) + routed_out
@@ -216,8 +244,9 @@ class TransformerBlock(nn.Module):
         cos: torch.Tensor,
         sin: torch.Tensor,
         kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        attn_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor], torch.Tensor | None]:
-        h, new_cache = self.attn(self.attn_norm(x), cos, sin, kv_cache=kv_cache)
+        h, new_cache = self.attn(self.attn_norm(x), cos, sin, kv_cache=kv_cache, attn_mask=attn_mask)
         x = x + h
         ffn_in = self.ffn_norm(x)
         if self.use_moe:
@@ -279,19 +308,26 @@ class LloaveceModel(nn.Module):
         kv_caches: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
         start_pos: int = 0,
         use_cache: bool | None = None,
+        position_ids: torch.Tensor | None = None,
+        attn_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None, list[tuple[torch.Tensor, torch.Tensor]]]:
         _, seq_len = input_ids.shape
-        if start_pos + seq_len > self.config.max_seq_len:
-            raise ValueError(
-                f"Sequência ({start_pos + seq_len}) excede max_seq_len ({self.config.max_seq_len})"
-            )
+        if position_ids is None:
+            if start_pos + seq_len > self.config.max_seq_len:
+                raise ValueError(
+                    f"Sequência ({start_pos + seq_len}) excede max_seq_len ({self.config.max_seq_len})"
+                )
+            cos = self.rope_cos[start_pos : start_pos + seq_len]
+            sin = self.rope_sin[start_pos : start_pos + seq_len]
+        else:
+            safe_pos = position_ids.clamp(0, self.config.max_seq_len - 1)
+            cos = self.rope_cos[safe_pos]
+            sin = self.rope_sin[safe_pos]
 
         if use_cache is None:
             use_cache = targets is None
 
         x = self.embed_tokens(input_ids)
-        cos = self.rope_cos[start_pos : start_pos + seq_len]
-        sin = self.rope_sin[start_pos : start_pos + seq_len]
 
         new_caches: list[tuple[torch.Tensor, torch.Tensor]] = []
         aux_losses: list[torch.Tensor] = []
@@ -301,6 +337,7 @@ class LloaveceModel(nn.Module):
                 self.gradient_checkpointing
                 and self.training
                 and layer_cache is None
+                and attn_mask is None
                 and (x.requires_grad or any(p.requires_grad for p in layer.parameters()))
             ):
                 if layer.use_moe:
@@ -320,7 +357,9 @@ class LloaveceModel(nn.Module):
 
                     x = checkpoint(_dense_layer_fn, x, use_reentrant=False)
             else:
-                x, updated_cache, layer_aux = layer(x, cos, sin, kv_cache=layer_cache)
+                x, updated_cache, layer_aux = layer(
+                    x, cos, sin, kv_cache=layer_cache, attn_mask=attn_mask
+                )
                 if layer_aux is not None:
                     aux_losses.append(layer_aux)
                 if use_cache:
@@ -492,6 +531,147 @@ class LloaveceModel(nn.Module):
             pos += 1
 
         return outputs
+
+    @torch.inference_mode()
+    def generate_prompts_batch(
+        self,
+        prompts_ids: list[list[int]],
+        samples_per_prompt: int = 1,
+        max_new_tokens: int = 384,
+        temperature: float = 0.6,
+        top_k: int = 40,
+        top_p: float = 0.95,
+        repetition_penalty: float = 1.12,
+        stop_token_ids: set[int] | None = None,
+        pad_token_id: int = 0,
+    ) -> list[list[list[int]]]:
+        """Gera `samples_per_prompt` respostas para MÚLTIPLOS prompts em paralelo na GPU (left-padding)."""
+        if not prompts_ids or samples_per_prompt <= 0:
+            return [[] for _ in prompts_ids]
+        if len(prompts_ids) == 1:
+            return [
+                self.generate_batch(
+                    prompt_ids=prompts_ids[0],
+                    num_samples=samples_per_prompt,
+                    max_new_tokens=max_new_tokens,
+                    temperature=temperature,
+                    top_k=top_k,
+                    top_p=top_p,
+                    repetition_penalty=repetition_penalty,
+                    stop_token_ids=stop_token_ids,
+                )
+            ]
+
+        self.eval()
+        device = next(self.parameters()).device
+        stop_ids = stop_token_ids or set()
+        max_prompt = self.config.max_seq_len - 1
+        trimmed = [p[-max_prompt:] if len(p) > max_prompt else list(p) for p in prompts_ids]
+        n_prompts = len(trimmed)
+        max_len = max(len(p) for p in trimmed)
+
+        padded_ids = torch.full((n_prompts, max_len), pad_token_id, dtype=torch.long, device=device)
+        valid_mask = torch.zeros((n_prompts, max_len), dtype=torch.bool, device=device)
+        pos_ids = torch.zeros((n_prompts, max_len), dtype=torch.long, device=device)
+        lengths: list[int] = []
+        for idx, p in enumerate(trimmed):
+            seq_l = len(p)
+            lengths.append(seq_l)
+            pad_l = max_len - seq_l
+            if seq_l > 0:
+                padded_ids[idx, pad_l:] = torch.tensor(p, dtype=torch.long, device=device)
+                valid_mask[idx, pad_l:] = True
+                pos_ids[idx, pad_l:] = torch.arange(seq_l, dtype=torch.long, device=device)
+
+        # Prefill mask: causal tril AND valid keys; diagonal fallback evita NaN em linhas de pad
+        causal = torch.tril(torch.ones((max_len, max_len), dtype=torch.bool, device=device))
+        prefill_mask = causal.unsqueeze(0).unsqueeze(0) & valid_mask[:, None, None, :]
+        pad_q = ~valid_mask[:, None, :, None]
+        diag = torch.eye(max_len, dtype=torch.bool, device=device).unsqueeze(0).unsqueeze(0)
+        prefill_mask = prefill_mask | (pad_q & diag)
+
+        logits, _, base_caches = self.forward(
+            padded_ids,
+            position_ids=pos_ids,
+            attn_mask=prefill_mask,
+            use_cache=True,
+        )
+
+        # Expande prefill para [n_prompts * samples_per_prompt]
+        total_seq = n_prompts * samples_per_prompt
+        next_logits = logits[:, -1, :].repeat_interleave(samples_per_prompt, dim=0)
+        kv_caches = [
+            (
+                k.repeat_interleave(samples_per_prompt, dim=0).contiguous(),
+                v.repeat_interleave(samples_per_prompt, dim=0).contiguous(),
+            )
+            for k, v in base_caches
+        ]
+        decode_key_mask = valid_mask.repeat_interleave(samples_per_prompt, dim=0)
+        cur_positions = torch.tensor(lengths, dtype=torch.long, device=device).repeat_interleave(
+            samples_per_prompt
+        )
+
+        histories: list[list[int]] = []
+        for p in trimmed:
+            hist = list(p[-128:])
+            for _ in range(samples_per_prompt):
+                histories.append(list(hist))
+
+        outputs: list[list[int]] = [[] for _ in range(total_seq)]
+        finished = [pos >= self.config.max_seq_len for pos in cur_positions.tolist()]
+
+        for _ in range(max_new_tokens):
+            if all(finished):
+                break
+
+            next_ids = _sample_next_token_batch(
+                next_logits,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+                histories=histories,
+            )
+
+            for i, tid in enumerate(next_ids):
+                if finished[i]:
+                    continue
+                if int(cur_positions[i].item()) >= self.config.max_seq_len:
+                    finished[i] = True
+                    continue
+                if tid in stop_ids:
+                    finished[i] = True
+                else:
+                    outputs[i].append(tid)
+                    histories[i].append(tid)
+                    if len(histories[i]) > 128:
+                        histories[i].pop(0)
+
+            if all(finished):
+                break
+
+            next_tensor = torch.tensor(next_ids, dtype=torch.long, device=device).unsqueeze(1)
+            new_col = torch.ones((total_seq, 1), dtype=torch.bool, device=device)
+            decode_key_mask = torch.cat([decode_key_mask, new_col], dim=1)
+            step_mask = decode_key_mask[:, None, None, :]
+            step_pos = cur_positions.unsqueeze(1)
+
+            step_logits, _, kv_caches = self.forward(
+                next_tensor,
+                kv_caches=kv_caches,
+                position_ids=step_pos,
+                attn_mask=step_mask,
+                use_cache=True,
+            )
+            next_logits = step_logits[:, -1, :]
+            cur_positions = cur_positions + 1
+
+        grouped: list[list[list[int]]] = []
+        for p_idx in range(n_prompts):
+            start = p_idx * samples_per_prompt
+            grouped.append(outputs[start : start + samples_per_prompt])
+        return grouped
 
 
 def _sample_next_token(

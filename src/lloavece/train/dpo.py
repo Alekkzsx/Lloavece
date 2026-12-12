@@ -14,7 +14,13 @@ from torch.utils.data import DataLoader, Dataset
 from lloavece.model.transformer import LloaveceModel
 from lloavece.tokenizer.bpe import CodeTokenizer
 from lloavece.train.dataset import format_chat_messages
-from lloavece.train.trainer import _resolve_device_and_dtype, save_checkpoint
+from lloavece.train.trainer import (
+    _STEP_CKPT_RE,
+    _load_best_resume_checkpoint,
+    _resolve_device_and_dtype,
+    _save_periodic_checkpoints,
+    save_checkpoint,
+)
 
 
 @dataclass
@@ -33,6 +39,7 @@ class DPOConfig:
     grad_clip: float = 1.0
     dtype: str = "auto"
     gradient_checkpointing: bool = True
+    precompute_ref_logprobs: bool = True
 
 
 class DPOPairDataset(Dataset):
@@ -110,20 +117,78 @@ def _dpo_lr(step: int, cfg: DPOConfig) -> float:
     return cfg.min_lr + coeff * (cfg.learning_rate - cfg.min_lr)
 
 
+class _IndexedDPODataset(Dataset):
+    """Envolve DPOPairDataset retornando também o índice para lookup de logprobs pré-computados."""
+
+    def __init__(self, base: DPOPairDataset) -> None:
+        self.base = base
+
+    def __len__(self) -> int:
+        return len(self.base)
+
+    def __getitem__(self, idx: int) -> tuple[int, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        cx, cy, rx, ry = self.base[idx]
+        return idx, cx, cy, rx, ry
+
+
+def _precompute_reference_logprobs(
+    ref_model: LloaveceModel,
+    dataset: DPOPairDataset,
+    batch_size: int,
+    device: torch.device,
+    amp_dtype: torch.dtype,
+    use_amp: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Calcula `ref_w` e `ref_l` em passagem única antes do DPO para liberar VRAM da GPU."""
+    ref_model = ref_model.to(device)
+    ref_model.eval()
+    loader = DataLoader(dataset, batch_size=max(2, batch_size), shuffle=False)
+    ref_w_chunks: list[torch.Tensor] = []
+    ref_l_chunks: list[torch.Tensor] = []
+    with torch.no_grad():
+        for cx, cy, rx, ry in loader:
+            cx, cy = cx.to(device, non_blocking=True), cy.to(device, non_blocking=True)
+            rx, ry = rx.to(device, non_blocking=True), ry.to(device, non_blocking=True)
+            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                ref_w_chunks.append(_sequence_logprobs(ref_model, cx, cy).detach().cpu())
+                ref_l_chunks.append(_sequence_logprobs(ref_model, rx, ry).detach().cpu())
+    return torch.cat(ref_w_chunks, dim=0), torch.cat(ref_l_chunks, dim=0)
+
+
 def train_dpo(
     policy_model: LloaveceModel,
     ref_model: LloaveceModel,
     dataset: DPOPairDataset,
     cfg: DPOConfig,
+    resume_from: str | Path | None = None,
 ) -> Path:
     """Alinha `policy_model` com pares DPO mantendo `ref_model` congelado como âncora KL."""
     device, amp_dtype = _resolve_device_and_dtype(cfg.dtype)
-    policy_model = policy_model.to(device)
-    ref_model = ref_model.to(device)
+    use_amp = device.type == "cuda" and amp_dtype in (torch.float16, torch.bfloat16)
+
     ref_model.eval()
     for p in ref_model.parameters():
         p.requires_grad = False
 
+    ref_w_table: torch.Tensor | None = None
+    ref_l_table: torch.Tensor | None = None
+    if cfg.precompute_ref_logprobs and len(dataset) > 0:
+        ref_w_table, ref_l_table = _precompute_reference_logprobs(
+            ref_model=ref_model,
+            dataset=dataset,
+            batch_size=max(cfg.batch_size, 8),
+            device=device,
+            amp_dtype=amp_dtype,
+            use_amp=use_amp,
+        )
+        # Libera ref_model da VRAM para permitir batch maior em policy_model
+        ref_model.to("cpu")
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+    else:
+        ref_model = ref_model.to(device)
+
+    policy_model = policy_model.to(device)
     if cfg.gradient_checkpointing and device.type == "cuda":
         policy_model.gradient_checkpointing = True
 
@@ -134,11 +199,24 @@ def train_dpo(
         weight_decay=cfg.weight_decay,
     )
 
-    use_amp = device.type == "cuda" and amp_dtype in (torch.float16, torch.bfloat16)
+    out_dir = Path(cfg.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    start_step = 0
+    if resume_from is not None:
+        loaded = _load_best_resume_checkpoint(Path(resume_from), out_dir, device)
+        if loaded is not None:
+            ckpt, loaded_path = loaded
+            policy_model.load_state_dict(ckpt["model_state"])
+            if "optimizer_state" in ckpt:
+                optimizer.load_state_dict(ckpt["optimizer_state"])
+            start_step = int(ckpt.get("step", 0))
+            print(f"[Lloavece-DPO] Retomando de {loaded_path.name} (step={start_step})", flush=True)
+
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and amp_dtype == torch.float16))
 
+    indexed_ds = _IndexedDPODataset(dataset)
     loader = DataLoader(
-        dataset,
+        indexed_ds,
         batch_size=cfg.batch_size,
         shuffle=True,
         drop_last=len(dataset) >= cfg.batch_size,
@@ -146,16 +224,13 @@ def train_dpo(
     if len(loader) == 0:
         raise ValueError("Dataset DPO vazio.")
 
-    out_dir = Path(cfg.output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     policy_model.train()
 
     data_iter = iter(loader)
     running_loss = 0.0
-    last_ckpt = out_dir / "latest.pt"
     step_loss = 0.0
 
-    for step in range(cfg.max_steps):
+    for step in range(start_step, cfg.max_steps):
         lr = _dpo_lr(step, cfg)
         for g in optimizer.param_groups:
             g["lr"] = lr
@@ -165,18 +240,22 @@ def train_dpo(
 
         for _ in range(cfg.grad_accum_steps):
             try:
-                cx, cy, rx, ry = next(data_iter)
+                idxs, cx, cy, rx, ry = next(data_iter)
             except StopIteration:
                 data_iter = iter(loader)
-                cx, cy, rx, ry = next(data_iter)
+                idxs, cx, cy, rx, ry = next(data_iter)
 
             cx, cy = cx.to(device, non_blocking=True), cy.to(device, non_blocking=True)
             rx, ry = rx.to(device, non_blocking=True), ry.to(device, non_blocking=True)
 
-            with torch.no_grad():
-                with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                    ref_w = _sequence_logprobs(ref_model, cx, cy)
-                    ref_l = _sequence_logprobs(ref_model, rx, ry)
+            if ref_w_table is not None and ref_l_table is not None:
+                ref_w = ref_w_table[idxs].to(device, non_blocking=True)
+                ref_l = ref_l_table[idxs].to(device, non_blocking=True)
+            else:
+                with torch.no_grad():
+                    with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                        ref_w = _sequence_logprobs(ref_model, cx, cy)
+                        ref_l = _sequence_logprobs(ref_model, rx, ry)
 
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 pi_w = _sequence_logprobs(policy_model, cx, cy)
@@ -196,16 +275,27 @@ def train_dpo(
         scaler.update()
 
         running_loss += step_loss
-        if (step + 1) % cfg.log_every == 0 or step == 0:
-            avg = running_loss / (1 if step == 0 else cfg.log_every)
-            if step != 0:
+        if (step + 1) % cfg.log_every == 0 or step == start_step:
+            avg = running_loss / (1 if step == start_step else cfg.log_every)
+            if step != start_step:
                 running_loss = 0.0
-            print(f"[Lloavece-DPO] step {step + 1}/{cfg.max_steps} | loss={avg:.4f} | lr={lr:.2e}", flush=True)
+            aux_info = (
+                f" | aux={policy_model.last_aux_loss:.3f}"
+                if (policy_model.config.use_moe and policy_model.last_aux_loss > 0)
+                else ""
+            )
+            print(
+                f"[Lloavece-DPO] step {step + 1}/{cfg.max_steps} | loss={avg:.4f}{aux_info} | lr={lr:.2e}",
+                flush=True,
+            )
 
         if (step + 1) % cfg.save_every == 0:
-            save_checkpoint(last_ckpt, policy_model, optimizer, step + 1, step_loss)
+            _save_periodic_checkpoints(out_dir, policy_model, optimizer, step + 1, step_loss)
 
     final_ckpt = out_dir / "final.pt"
-    save_checkpoint(final_ckpt, policy_model, optimizer, cfg.max_steps, step_loss)
-    save_checkpoint(last_ckpt, policy_model, optimizer, cfg.max_steps, step_loss)
+    last_loss = step_loss if start_step < cfg.max_steps else 0.0
+    save_checkpoint(final_ckpt, policy_model, optimizer, cfg.max_steps, last_loss, include_optimizer=False)
+    for entry in out_dir.iterdir():
+        if entry.name == "latest.pt" or _STEP_CKPT_RE.match(entry.name):
+            entry.unlink(missing_ok=True)
     return final_ckpt

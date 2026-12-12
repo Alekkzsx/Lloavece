@@ -105,6 +105,20 @@ def run_code_sandbox(code: str, tests: str, timeout: int = 5) -> tuple[bool, boo
         return False, False
 
 
+def _build_eval_messages(task_prompt: str) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": CHAT_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                "Complete the following Python function. "
+                "Return ONLY valid Python code inside ```python ... ```.\n\n"
+                f"{task_prompt}"
+            ),
+        },
+    ]
+
+
 def evaluate_model(
     engine: LloaveceEngine,
     tasks: list[CodeEvalTask] | None = None,
@@ -112,45 +126,62 @@ def evaluate_model(
     timeout: int = 5,
     mode: str = "chat",
     repetition_penalty: float = 1.12,
+    batch_size: int = 1,
 ) -> dict[str, float | int]:
     """Avalia o modelo Lloavece-Koder em tarefas de código e retorna pass@1."""
+    from lloavece.self_improve.sandbox import evaluate_candidates_parallel
+
     eval_tasks = tasks if tasks is not None else DEFAULT_EVAL_TASKS
     passed = 0
     syntax_errors = 0
 
-    for idx, task in enumerate(eval_tasks, start=1):
-        if mode == "chat":
-            completion = engine.chat(
-                [
-                    {"role": "system", "content": CHAT_SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": (
-                            "Complete the following Python function. "
-                            "Return ONLY valid Python code inside ```python ... ```.\n\n"
-                            f"{task.prompt}"
-                        ),
-                    },
-                ],
+    if batch_size > 1 and mode == "chat" and hasattr(engine, "chat_prompts_batch"):
+        completed = 0
+        for start in range(0, len(eval_tasks), batch_size):
+            chunk = eval_tasks[start : start + batch_size]
+            msgs_list = [_build_eval_messages(task.prompt) for task in chunk]
+            grouped = engine.chat_prompts_batch(
+                msgs_list,
+                samples_per_prompt=1,
                 max_new_tokens=max_new_tokens,
                 temperature=0.0,
                 repetition_penalty=repetition_penalty,
             )
-        else:
-            completion = engine.complete(
-                task.prompt,
-                max_new_tokens=max_new_tokens,
-                temperature=0.0,
-                repetition_penalty=repetition_penalty,
-            )
-        code = extract_python_code(completion, prompt=task.prompt)
-        ok, syn_err = run_code_sandbox(code, task.tests, timeout=timeout)
-        if ok:
-            passed += 1
-        if syn_err:
-            syntax_errors += 1
-        if len(eval_tasks) >= 10 and (idx % 10 == 0 or idx == len(eval_tasks)):
-            print(f"    [Eval Single-Shot {idx}/{len(eval_tasks)}] passed={passed}", flush=True)
+            for task, raw_list in zip(chunk, grouped):
+                completion = raw_list[0] if raw_list else ""
+                code = extract_python_code(completion, prompt=task.prompt)
+                res = evaluate_candidates_parallel([code], task.tests, timeout=timeout, max_workers=1)[0]
+                if res.passed:
+                    passed += 1
+                if res.syntax_error:
+                    syntax_errors += 1
+            completed += len(chunk)
+            if len(eval_tasks) >= 10 and (completed % 10 == 0 or completed == len(eval_tasks)):
+                print(f"    [Eval Single-Shot {completed}/{len(eval_tasks)}] passed={passed}", flush=True)
+    else:
+        for idx, task in enumerate(eval_tasks, start=1):
+            if mode == "chat":
+                completion = engine.chat(
+                    _build_eval_messages(task.prompt),
+                    max_new_tokens=max_new_tokens,
+                    temperature=0.0,
+                    repetition_penalty=repetition_penalty,
+                )
+            else:
+                completion = engine.complete(
+                    task.prompt,
+                    max_new_tokens=max_new_tokens,
+                    temperature=0.0,
+                    repetition_penalty=repetition_penalty,
+                )
+            code = extract_python_code(completion, prompt=task.prompt)
+            ok, syn_err = run_code_sandbox(code, task.tests, timeout=timeout)
+            if ok:
+                passed += 1
+            if syn_err:
+                syntax_errors += 1
+            if len(eval_tasks) >= 10 and (idx % 10 == 0 or idx == len(eval_tasks)):
+                print(f"    [Eval Single-Shot {idx}/{len(eval_tasks)}] passed={passed}", flush=True)
 
     total = len(eval_tasks)
     return {

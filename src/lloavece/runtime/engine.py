@@ -35,6 +35,9 @@ class LloaveceEngine:
         if self.device.type == "cpu":
             threads = num_threads or max(1, (os.cpu_count() or 4) - 2)
             torch.set_num_threads(threads)
+        elif self.device.type == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.set_float32_matmul_precision("high")
 
         int8_path = self.model_dir / "model_int8.pt"
         fp16_path = self.model_dir / "weights_fp16.pt"
@@ -112,30 +115,6 @@ class LloaveceEngine:
         )
         return self.tokenizer.decode(out_ids, skip_special_tokens=False)
 
-    def chat_batch(
-        self,
-        messages: list[dict[str, str]],
-        num_samples: int = 8,
-        max_new_tokens: int = 384,
-        temperature: float = 0.6,
-        top_k: int = 40,
-        top_p: float = 0.95,
-        repetition_penalty: float = 1.12,
-    ) -> list[str]:
-        """Gera `num_samples` respostas em paralelo na GPU/CPU compartilhando o prefill."""
-        prompt_ids, _ = format_chat_messages(messages, self.tokenizer, add_generation_prompt=True)
-        batch_ids = self.model.generate_batch(
-            prompt_ids=prompt_ids,
-            num_samples=num_samples,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_k=top_k,
-            top_p=top_p,
-            repetition_penalty=repetition_penalty,
-            stop_token_ids=self.stop_ids,
-        )
-        return [self.tokenizer.decode(ids, skip_special_tokens=False) for ids in batch_ids]
-
     def stream_chat(
         self,
         messages: list[dict[str, str]],
@@ -208,3 +187,36 @@ class LloaveceEngine:
             stop_token_ids=self.stop_ids,
         )
         return [self.tokenizer.decode(ids, skip_special_tokens=False) for ids in batch_ids]
+
+    def chat_prompts_batch(
+        self,
+        messages_list: list[list[dict[str, str]]],
+        samples_per_prompt: int = 1,
+        max_new_tokens: int = 384,
+        temperature: float = 0.6,
+        top_k: int = 40,
+        top_p: float = 0.95,
+        repetition_penalty: float = 1.12,
+    ) -> list[list[str]]:
+        """Gera respostas para múltiplos prompts distintos em paralelo na GPU."""
+        if not messages_list:
+            return []
+        prompts_ids = [
+            format_chat_messages(msgs, self.tokenizer, add_generation_prompt=True)[0]
+            for msgs in messages_list
+        ]
+        grouped_ids = self.model.generate_prompts_batch(
+            prompts_ids=prompts_ids,
+            samples_per_prompt=samples_per_prompt,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+            stop_token_ids=self.stop_ids,
+            pad_token_id=self.tokenizer.pad_token_id,
+        )
+        return [
+            [self.tokenizer.decode(ids, skip_special_tokens=False) for ids in sample_group]
+            for sample_group in grouped_ids
+        ]
