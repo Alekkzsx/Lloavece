@@ -401,9 +401,9 @@ def test_hardware_profile_selection_and_batched_eval(tmp_path: Path) -> None:
     pl4 = detect_gpu_profile("auto", vram_gb_override=22.5, device_name_override="L4")
     pcpu = detect_gpu_profile("auto", vram_gb_override=0.0, device_name_override="CPU")
 
-    assert p80.name == "a100_80" and p80.gradient_checkpointing is False and p80.rft_batch_size == 16
+    assert p80.name == "a100_80" and p80.gradient_checkpointing is False and p80.rft_batch_size == 8
     assert p80.rollout_prompt_batch == 8 and p80.eval_prompt_batch == 20
-    assert p40.name == "a100_40" and p40.gradient_checkpointing is False and p40.rft_batch_size == 8
+    assert p40.name == "a100_40" and p40.gradient_checkpointing is False and p40.rft_batch_size == 4
     assert pl4.name == "l4" and pl4.gradient_checkpointing is True and pl4.rft_batch_size == 4
     assert pcpu.name == "cpu" and pcpu.eval_prompt_batch == 1
 

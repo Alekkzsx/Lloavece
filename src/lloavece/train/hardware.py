@@ -24,9 +24,9 @@ class HardwareProfile:
 
 _PROFILES: dict[str, tuple[int, int, int, int, bool, bool, int, int, int]] = {
     # (rft_b, rft_acc, dpo_b, dpo_acc, grad_ckpt, dpo_grad_ckpt, rollout_p_b, eval_p_b, num_workers)
-    "a100_80": (16, 2, 16, 1, False, False, 8, 20, 2),
-    "a100_40": (8, 4, 8, 2, False, True, 4, 10, 2),
-    "l4": (4, 8, 4, 4, True, True, 2, 5, 0),
+    "a100_80": (8, 4, 8, 2, False, False, 8, 20, 2),
+    "a100_40": (4, 8, 4, 4, False, True, 4, 10, 2),
+    "l4": (4, 8, 2, 8, True, True, 2, 5, 0),
     "t4": (2, 16, 2, 8, True, True, 1, 2, 0),
     "cpu": (2, 8, 1, 8, False, False, 1, 1, 0),
 }
