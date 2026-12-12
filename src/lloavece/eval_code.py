@@ -118,7 +118,7 @@ def evaluate_model(
     passed = 0
     syntax_errors = 0
 
-    for task in eval_tasks:
+    for idx, task in enumerate(eval_tasks, start=1):
         if mode == "chat":
             completion = engine.chat(
                 [
@@ -149,6 +149,8 @@ def evaluate_model(
             passed += 1
         if syn_err:
             syntax_errors += 1
+        if len(eval_tasks) >= 10 and (idx % 10 == 0 or idx == len(eval_tasks)):
+            print(f"    [Eval Single-Shot {idx}/{len(eval_tasks)}] passed={passed}", flush=True)
 
     total = len(eval_tasks)
     return {
@@ -184,7 +186,7 @@ def evaluate_model_debate(
     syntax_errors = 0
     total_rounds = 0
 
-    for task in eval_tasks:
+    for idx, task in enumerate(eval_tasks, start=1):
         res = debate.solve(
             task_prompt=task.prompt,
             tests=task.tests,
@@ -195,6 +197,8 @@ def evaluate_model_debate(
             passed += 1
         if res.syntax_error:
             syntax_errors += 1
+        if len(eval_tasks) >= 10 and (idx % 5 == 0 or idx == len(eval_tasks)):
+            print(f"    [Eval Debate {idx}/{len(eval_tasks)}] passed={passed} (avg_rounds={total_rounds / idx:.2f})", flush=True)
 
     total = len(eval_tasks)
     return {

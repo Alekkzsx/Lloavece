@@ -281,6 +281,7 @@ def main() -> None:
         mbpp_tasks = []
 
     # Baseline (Denso 163.6M)
+    print("    -> Avaliando Baseline Denso (163.6M)...", flush=True)
     base_eng = LloaveceEngine(base_eval_dir, device="auto")
     base_eval = evaluate_model(base_eng)
     base_mbpp = evaluate_model(base_eng, tasks=mbpp_tasks) if mbpp_tasks else {"passed": 0, "total": 0, "pass_at_1": 0.0}
@@ -288,15 +289,17 @@ def main() -> None:
     del base_eng
 
     # Candidato MoE (616.8M / 277M ativos)
+    print("    -> Avaliando Lloavece-Koder MoE Single-Shot...", flush=True)
     cand_eng = LloaveceEngine(cand_eval_dir, device="auto")
     cand_eval = evaluate_model(cand_eng)
     cand_mbpp = evaluate_model(cand_eng, tasks=mbpp_tasks) if mbpp_tasks else {"passed": 0, "total": 0, "pass_at_1": 0.0}
     cand_total = int(cand_eval["passed"]) + int(cand_mbpp["passed"])
 
     # Multi-Agent Debate no MoE
-    deb_eval = evaluate_model_debate(cand_eng, max_rounds=args.debate_rounds)
+    print(f"    -> Avaliando Lloavece-Koder MoE + Multi-Agent Debate ({args.debate_rounds} rodadas)...", flush=True)
+    deb_eval = evaluate_model_debate(cand_eng, max_rounds=args.debate_rounds, refine_samples=2)
     deb_mbpp = (
-        evaluate_model_debate(cand_eng, tasks=mbpp_tasks, max_rounds=args.debate_rounds)
+        evaluate_model_debate(cand_eng, tasks=mbpp_tasks, max_rounds=args.debate_rounds, refine_samples=2)
         if mbpp_tasks
         else {"passed": 0, "total": 0, "pass_at_1": 0.0, "avg_rounds": 0.0}
     )
