@@ -87,8 +87,17 @@ def main(argv: list[str] | None = None) -> int:
     p_srv.add_argument("--port", type=int, default=8000)
 
     # 9. eval
-    p_eval = sub.add_parser("eval", help="Roda benchmark Lloavece-Eval (pass@1)")
+    p_eval = sub.add_parser("eval", help="Roda benchmarks (Lloavece-Eval, MBPP, HumanEval)")
     p_eval.add_argument("--model", required=True)
+    p_eval.add_argument(
+        "--benchmark",
+        default="eval",
+        choices=["eval", "mbpp", "humaneval", "all"],
+        help="Suíte de avaliação",
+    )
+    p_eval.add_argument("--mbpp-limit", type=int, default=50)
+    p_eval.add_argument("--humaneval-limit", type=int, default=164)
+    p_eval.add_argument("--batch-size", type=int, default=10)
     p_eval.add_argument("--debate", action="store_true", help="Ativa Multi-Agent Debate ancorado em Sandbox")
     p_eval.add_argument("--rounds", type=int, default=2, help="Número máximo de rodadas de debate")
 
@@ -185,20 +194,31 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "eval":
+        from lloavece.self_improve.challenges import load_humaneval_tasks, load_mbpp_eval_tasks
+
         engine = LloaveceEngine(args.model)
-        if args.debate:
-            metrics = evaluate_model_debate(engine, max_rounds=args.rounds)
-            print(
-                f"Lloavece-Eval (Multi-Agent Debate): passed={metrics['passed']}/{metrics['total']} "
-                f"| pass@1={metrics['pass_at_1']:.2%} | syntax_errors={metrics['syntax_errors']} "
-                f"| avg_rounds={metrics['avg_rounds']:.2f}"
-            )
-        else:
-            metrics = evaluate_model(engine)
-            print(
-                f"Lloavece-Eval: passed={metrics['passed']}/{metrics['total']} "
-                f"| pass@1={metrics['pass_at_1']:.2%} | syntax_errors={metrics['syntax_errors']}"
-            )
+        suites: list[tuple[str, list | None]] = []
+        if args.benchmark in ("eval", "all"):
+            suites.append(("Lloavece-Eval", None))
+        if args.benchmark in ("mbpp", "all"):
+            suites.append((f"MBPP ({args.mbpp_limit})", load_mbpp_eval_tasks(limit=args.mbpp_limit)))
+        if args.benchmark in ("humaneval", "all"):
+            suites.append((f"HumanEval ({args.humaneval_limit})", load_humaneval_tasks(limit=args.humaneval_limit)))
+
+        for label, tasks in suites:
+            if args.debate:
+                metrics = evaluate_model_debate(engine, tasks=tasks, max_rounds=args.rounds, refine_samples=2)
+                print(
+                    f"{label} (Multi-Agent Debate): passed={metrics['passed']}/{metrics['total']} "
+                    f"| pass@1={metrics['pass_at_1']:.2%} | syntax_errors={metrics['syntax_errors']} "
+                    f"| avg_rounds={metrics['avg_rounds']:.2f}"
+                )
+            else:
+                metrics = evaluate_model(engine, tasks=tasks, batch_size=args.batch_size)
+                print(
+                    f"{label}: passed={metrics['passed']}/{metrics['total']} "
+                    f"| pass@1={metrics['pass_at_1']:.2%} | syntax_errors={metrics['syntax_errors']}"
+                )
         return 0
 
     if args.command == "debate":

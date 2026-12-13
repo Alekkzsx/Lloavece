@@ -29,7 +29,13 @@ import torch
 from lloavece.eval_code import evaluate_model, evaluate_model_debate, extract_python_code
 from lloavece.prompts import CHAT_SYSTEM_PROMPT
 from lloavece.runtime.engine import LloaveceEngine
-from lloavece.self_improve.challenges import CodingChallenge, load_curriculum_challenges, load_mbpp_eval_tasks
+from lloavece.self_improve.challenges import (
+    CodingChallenge,
+    extract_task_forbidden_names,
+    load_curriculum_challenges,
+    load_humaneval_tasks,
+    load_mbpp_eval_tasks,
+)
 from lloavece.self_improve.sandbox import (
     evaluate_candidates_parallel,
     has_valid_python_blocks,
@@ -61,17 +67,20 @@ def _clear_cuda_cache() -> None:
         torch.cuda.empty_cache()
 
 
-def _build_rollout_messages(ch: CodingChallenge) -> list[dict[str, str]]:
+def _build_rollout_messages(ch: CodingChallenge, require_thought: bool = False) -> list[dict[str, str]]:
+    if require_thought:
+        instr = (
+            "Solve the following Python programming task. "
+            "Briefly plan inputs and edge cases inside <|thought|>...<|/thought|> and return clean Python code inside ```python ... ```.\n\n"
+        )
+    else:
+        instr = (
+            "Complete or solve the following Python programming task. "
+            "Return ONLY valid Python code inside ```python ... ```.\n\n"
+        )
     return [
         {"role": "system", "content": CHAT_SYSTEM_PROMPT},
-        {
-            "role": "user",
-            "content": (
-                "Complete or solve the following Python programming task. "
-                "Return ONLY valid Python code inside ```python ... ```.\n\n"
-                f"{ch.prompt}"
-            ),
-        },
+        {"role": "user", "content": instr + ch.prompt},
     ]
 
 
@@ -127,6 +136,9 @@ def main() -> None:
     parser.add_argument("--seq-len", type=int, default=2048)
     parser.add_argument("--mbpp-limit", type=int, default=20, help="Tarefas MBPP no gate por rodada")
     parser.add_argument("--final-mbpp-limit", type=int, default=50, help="Tarefas MBPP no placar final")
+    parser.add_argument("--humaneval-limit", type=int, default=164, help="Tarefas HumanEval para descontaminação e placar final")
+    parser.add_argument("--work-subdir", default="self_improve", help="Subpasta de trabalho em checkpoints/moe_upcycle")
+    parser.add_argument("--require-thought", action="store_true", help="Incentiva planejamento em <|thought|> antes do código")
     parser.add_argument("--save-every", type=int, default=100)
     parser.add_argument("--gpu-profile", default="auto", choices=["auto", "a100_80", "a100_40", "l4", "t4", "cpu"])
     parser.add_argument("--no-acecode", action="store_true", help="Desativa TIGER-Lab/AceCode-87K nos desafios")
@@ -163,12 +175,13 @@ def main() -> None:
             raise FileNotFoundError(f"{label} não encontrado em {req}")
 
     tok = CodeTokenizer.load(tok_path)
-    si_dir = moe_root / "self_improve"
+    si_dir = moe_root / args.work_subdir
     si_dir.mkdir(parents=True, exist_ok=True)
     tmp_eval_dir = Path("/content/lloavece_moe_si_eval") if Path("/content").exists() else si_dir / "tmp_eval"
     best_ckpt = si_dir / "best.pt"
     best_meta_path = si_dir / "best_meta.json"
 
+    forbidden_heldout: set[str] = set()
     try:
         mbpp_gate_tasks = load_mbpp_eval_tasks(limit=args.mbpp_limit)
         mbpp_final_tasks = (
@@ -176,16 +189,21 @@ def main() -> None:
             if args.final_mbpp_limit > args.mbpp_limit
             else mbpp_gate_tasks
         )
-        forbidden_mbpp = {
-            t.prompt.splitlines()[0].split("(")[0].replace("def ", "").strip().lower()
-            for t in mbpp_final_tasks
-        }
+        forbidden_heldout.update(extract_task_forbidden_names(mbpp_final_tasks))
         print(f"[Init] MBPP-Sanitized carregado: gate={len(mbpp_gate_tasks)} | final={len(mbpp_final_tasks)}", flush=True)
     except Exception as exc:
         print(f"[Init] Aviso ao carregar MBPP-Sanitized ({exc}); seguindo só com Lloavece-Eval.", flush=True)
         mbpp_gate_tasks = []
         mbpp_final_tasks = []
-        forbidden_mbpp = set()
+
+    he_final_tasks = []
+    if args.humaneval_limit > 0:
+        try:
+            he_final_tasks = load_humaneval_tasks(limit=args.humaneval_limit)
+            forbidden_heldout.update(extract_task_forbidden_names(he_final_tasks))
+            print(f"[Init] HumanEval descontaminado e carregado: final={len(he_final_tasks)}", flush=True)
+        except Exception as exc:
+            print(f"[Init] Aviso ao carregar HumanEval ({exc}).", flush=True)
 
     if best_meta_path.exists() and best_ckpt.exists():
         meta = json.loads(best_meta_path.read_text(encoding="utf-8"))
@@ -243,7 +261,7 @@ def main() -> None:
         challenges = load_curriculum_challenges(
             round_idx=r,
             limit=args.challenges_per_round,
-            extra_forbidden=forbidden_mbpp,
+            extra_forbidden=forbidden_heldout,
             include_acecode=not args.no_acecode,
         )
         print(f"[Rodada {r}] Desafios carregados: {len(challenges)}", flush=True)
@@ -293,7 +311,7 @@ def main() -> None:
             t_roll = time.monotonic()
             for chunk_start in range(start_idx, len(challenges), p_batch):
                 chunk = challenges[chunk_start : chunk_start + p_batch]
-                msgs_list = [_build_rollout_messages(ch) for ch in chunk]
+                msgs_list = [_build_rollout_messages(ch, require_thought=args.require_thought) for ch in chunk]
                 grouped_raw = engine.chat_prompts_batch(
                     msgs_list,
                     samples_per_prompt=args.k,
@@ -576,6 +594,11 @@ def main() -> None:
         if mbpp_final_tasks
         else {"passed": 0, "total": 0, "pass_at_1": 0.0}
     )
+    m_he = (
+        evaluate_model(m_eng, tasks=he_final_tasks, batch_size=profile.eval_prompt_batch)
+        if he_final_tasks
+        else {"passed": 0, "total": 0, "pass_at_1": 0.0}
+    )
     moe_total = int(m_eval["passed"]) + int(m_mbpp["passed"])
     deb_eval = evaluate_model_debate(m_eng, max_rounds=args.debate_rounds, refine_samples=2)
     deb_mbpp = (
@@ -594,9 +617,14 @@ def main() -> None:
     del m_eng
     _clear_cuda_cache()
 
+    he_txt = (
+        f" | HumanEval={m_he['pass_at_1']:.2%} ({m_he['passed']}/{m_he['total']})"
+        if he_final_tasks
+        else ""
+    )
     print(
         f"Lloavece-Koder MoE (616.8M) Single  : Lloavece-Eval={m_eval['pass_at_1']:.2%} ({m_eval['passed']}/{m_eval['total']}) "
-        f"| MBPP={m_mbpp['pass_at_1']:.2%} ({m_mbpp['passed']}/{m_mbpp['total']}) | total={moe_total}",
+        f"| MBPP={m_mbpp['pass_at_1']:.2%} ({m_mbpp['passed']}/{m_mbpp['total']}){he_txt} | total={moe_total}",
         flush=True,
     )
     print(

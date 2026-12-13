@@ -168,3 +168,36 @@ def upcycle_checkpoint_to_moe(
     )
     os.replace(tmp_path, out)
     return out, stats
+
+
+def expand_context_window(
+    ckpt_path: str | Path,
+    out_ckpt_path: str | Path,
+    new_max_seq_len: int = 8192,
+    new_rope_theta: float = 500000.0,
+) -> Path:
+    """Expande a janela de contexto (ex.: 2048 -> 8192) ajustando RoPE theta sem perder pesos."""
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    cfg_dict = dict(ckpt["model_config"])
+    cfg_dict["max_seq_len"] = int(new_max_seq_len)
+    cfg_dict["rope_theta"] = float(new_rope_theta)
+    new_cfg = LloaveceConfig(**cfg_dict)
+
+    model = LloaveceModel(new_cfg)
+    model.load_state_dict(ckpt["model_state"])
+
+    out = Path(out_ckpt_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out.with_suffix(".pt.tmp")
+    torch.save(
+        {
+            "step": 0,
+            "loss": float(ckpt.get("loss", 0.0)),
+            "source_step": int(ckpt.get("step", 0)),
+            "model_config": new_cfg.to_dict(),
+            "model_state": model.state_dict(),
+        },
+        tmp_path,
+    )
+    os.replace(tmp_path, out)
+    return out

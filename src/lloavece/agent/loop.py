@@ -43,8 +43,26 @@ class CodingAgent:
             results: list[str] = []
             for call in calls:
                 res = self.executor.execute(call)
-                results.append(f"[{call.name}] {res}")
+                entry = f"[{call.name}] {res}"
+                if call.name == "run_command" and (
+                    "Traceback" in res
+                    or "FAILED" in res
+                    or ("exit_code=" in res and "exit_code=0" not in res)
+                ):
+                    entry += (
+                        "\n[Agent Check] Execution failed. Diagnose the root cause inside "
+                        "<|thought|>...<|/thought|>, fix with `edit_file`, and re-run tests."
+                    )
+                results.append(entry)
 
             messages.append({"role": "tool", "content": "\n\n".join(results)})
 
         return messages[-1]["content"]
+
+    def solve_with_debate(self, goal: str, tests: str = "", max_rounds: int = 2) -> str:
+        """Aciona o Multi-Agent Debate ancorado em Sandbox para problemas algorítmicos."""
+        from lloavece.agent.debate import MultiAgentDebate
+
+        debate = MultiAgentDebate(self.engine, max_rounds=max_rounds, refine_samples=2)
+        res = debate.solve(task_prompt=goal, tests=tests)
+        return res.code

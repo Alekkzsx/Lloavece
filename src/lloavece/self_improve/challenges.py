@@ -67,6 +67,41 @@ def parse_unit_tests(raw: Any) -> str:
     return "\n".join(valid)
 
 
+def load_humaneval_tasks(limit: int | None = None) -> list[CodeEvalTask]:
+    """Carrega tarefas oficiais do openai/openai_humaneval (164 tarefas, avaliação held-out)."""
+    from datasets import load_dataset
+
+    ds = load_dataset("openai/openai_humaneval", split="test")
+    tasks: list[CodeEvalTask] = []
+    for row in ds:
+        prompt = str(row.get("prompt") or "")
+        test_code = str(row.get("test") or "")
+        entry_point = str(row.get("entry_point") or "").strip()
+        task_id = str(row.get("task_id") or f"HumanEval/{len(tasks)}")
+        if not prompt.strip() or not test_code.strip() or not entry_point:
+            continue
+        harness = f"{test_code}\n\ncheck({entry_point})\n"
+        tasks.append(CodeEvalTask(name=f"{task_id}:{entry_point}", prompt=prompt, tests=harness))
+        if limit is not None and len(tasks) >= limit:
+            break
+    return tasks
+
+
+def extract_task_forbidden_names(tasks: list[CodeEvalTask]) -> set[str]:
+    """Extrai nomes de funções de tarefas held-out (MBPP / HumanEval) para descontaminação."""
+    forbidden: set[str] = set()
+    for t in tasks:
+        if ":" in t.name:
+            forbidden.add(t.name.split(":", 1)[1].strip().lower())
+        for line in t.prompt.splitlines():
+            s = line.strip()
+            if s.startswith("def ") and "(" in s:
+                fn = s[4 : s.index("(")].strip().lower()
+                if fn:
+                    forbidden.add(fn)
+    return forbidden
+
+
 def load_mbpp_eval_tasks(limit: int = 50) -> list[CodeEvalTask]:
     """Carrega tarefas oficiais do MBPP-Sanitized (somente para avaliação held-out)."""
     from datasets import load_dataset

@@ -7,21 +7,25 @@ import torch
 from torch.utils.data import Dataset
 
 from lloavece.agent.debate import MultiAgentDebate
+from lloavece.agent.loop import CodingAgent
 from lloavece.eval_code import CodeEvalTask, evaluate_model, evaluate_model_debate
 from lloavece.model.config import LloaveceConfig
 from lloavece.model.moe_upcycle import (
+    expand_context_window,
     upcycle_checkpoint_to_moe,
     upcycle_dense_to_moe,
     verify_upcycle_identity,
 )
 from lloavece.model.transformer import LloaveceModel, MoEFeedForward
+from lloavece.prompts import CHAT_SYSTEM_PROMPT
 from lloavece.runtime.engine import LloaveceEngine
+from lloavece.self_improve.challenges import extract_task_forbidden_names, is_contaminated
 from lloavece.self_improve.sandbox import has_valid_python_blocks
 from lloavece.tokenizer.bpe import CodeTokenizer
 from lloavece.train.dpo import DPOConfig, DPOPairDataset, train_dpo
 from lloavece.train.export import export_model
 from lloavece.train.hardware import detect_gpu_profile
-from lloavece.train.trainer import TrainConfig, find_latest_checkpoint, save_checkpoint, train_model
+from lloavece.train.trainer import TrainConfig, find_latest_checkpoint, load_model_from_checkpoint, save_checkpoint, train_model
 
 
 class _TinySeqDataset(Dataset):
@@ -495,3 +499,81 @@ def test_dpo_precompute_and_step_resume(tmp_path: Path) -> None:
     assert loaded["step"] == 3
     assert "optimizer_state" not in loaded
     assert torch.equal(ref_before, ref.layers[0].attn.wq.weight.detach())
+
+
+def test_debate_primary_fastpass_never_underperforms_singleshot() -> None:
+    class _PrimaryOnlyEngine:
+        def chat(self, messages: list[dict[str, str]], **kwargs) -> str:
+            if messages[0]["content"] == CHAT_SYSTEM_PROMPT:
+                return "```python\ndef add1(x):\n    return x + 1\n```"
+            return "```python\ndef add1(x):\n    return x - 99\n```"
+
+        def chat_batch(self, messages: list[dict[str, str]], num_samples: int = 2, **kwargs) -> list[str]:
+            return ["```python\ndef add1(x):\n    return x - 99\n```"] * num_samples
+
+    debate = MultiAgentDebate(_PrimaryOnlyEngine(), max_rounds=2, refine_samples=2)
+    res = debate.solve(task_prompt="def add1(x: int) -> int:\n", tests="assert add1(2) == 3\n", code_prefix="def add1(x: int) -> int:\n")
+    assert res.passed is True
+    assert res.winning_role == "primary"
+    assert res.rounds_used == 1
+    assert res.candidates_tested == 1
+
+
+def test_expand_context_window_and_humaneval_decontamination(tmp_path: Path) -> None:
+    cfg = _tiny_dense_config()
+    dense = LloaveceModel(cfg)
+    moe = upcycle_dense_to_moe(dense, n_routed_experts=4, n_experts_per_tok=2, expert_hidden_dim=64)
+    src_ckpt = tmp_path / "moe_2k.pt"
+    opt = torch.optim.AdamW(moe.parameters(), lr=1e-4)
+    save_checkpoint(src_ckpt, moe, opt, step=1, loss=1.0)
+
+    out_8k = expand_context_window(src_ckpt, tmp_path / "moe_8k.pt", new_max_seq_len=256, new_rope_theta=500000.0)
+    expanded = load_model_from_checkpoint(out_8k)
+    assert expanded.config.max_seq_len == 256
+    assert expanded.config.rope_theta == 500000.0
+    assert expanded.count_parameters() == moe.count_parameters()
+
+    long_probe = torch.randint(0, cfg.vocab_size, (1, 200))
+    with torch.inference_mode():
+        logits, _, _ = expanded(long_probe)
+    assert logits.shape == (1, 200, cfg.vocab_size)
+
+    he_task = CodeEvalTask(name="HumanEval/0:has_close_elements", prompt="def has_close_elements(numbers, threshold):\n", tests="check(has_close_elements)")
+    forbidden = extract_task_forbidden_names([he_task])
+    assert "has_close_elements" in forbidden
+    assert is_contaminated("Write def has_close_elements(nums, t):", extra_forbidden=forbidden) is True
+
+
+def test_coding_agent_traceback_recovery(tmp_path: Path) -> None:
+    import json
+
+    target_py = tmp_path / "calc.py"
+    target_py.write_text("def double(n):\n    return n + 1\n", encoding="utf-8")
+
+    class _MockAgentEngine:
+        def __init__(self) -> None:
+            self.turn = 0
+            self.saw_recovery_hint = False
+
+        def chat(self, messages: list[dict[str, str]], **kwargs) -> str:
+            self.turn += 1
+            if self.turn == 1:
+                args = json.dumps({"command": "python3 -c 'import calc; assert calc.double(3) == 6'"})
+                return f'<|tool_call|>{{"name": "run_command", "arguments": {args}}}<|/tool_call|>'
+            if self.turn == 2:
+                last_tool = messages[-1]["content"]
+                if "[Agent Check] Execution failed" in last_tool:
+                    self.saw_recovery_hint = True
+                args = json.dumps({"path": "calc.py", "target": "return n + 1", "replacement": "return n * 2"})
+                return f'<|tool_call|>{{"name": "edit_file", "arguments": {args}}}<|/tool_call|>'
+            if self.turn == 3:
+                args = json.dumps({"command": "python3 -c 'import calc; assert calc.double(3) == 6'"})
+                return f'<|tool_call|>{{"name": "run_command", "arguments": {args}}}<|/tool_call|>'
+            return "Corrigido e validado com sucesso."
+
+    eng = _MockAgentEngine()
+    agent = CodingAgent(eng, workspace=tmp_path, auto_approve=True, max_turns=5)
+    out = agent.run("Corrija double em calc.py")
+    assert "Corrigido" in out
+    assert eng.saw_recovery_hint is True
+    assert "return n * 2" in target_py.read_text(encoding="utf-8")

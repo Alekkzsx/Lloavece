@@ -15,15 +15,22 @@ import re
 from typing import Any
 
 from lloavece.eval_code import extract_python_code
+from lloavece.prompts import CHAT_SYSTEM_PROMPT
 from lloavece.self_improve.sandbox import evaluate_candidates_parallel, has_valid_python_blocks
 
 
 _PROPOSER_ROLES: tuple[tuple[str, str, float, int], ...] = (
     (
+        "primary",
+        CHAT_SYSTEM_PROMPT,
+        0.0,
+        1,
+    ),
+    (
         "algorithmic",
         "You are Lloavece-Koder (Algorithmic Specialist). Focus on optimal time/space complexity "
         "and exact Python logic. Return ONLY valid Python code inside ```python ... ```.",
-        0.0,
+        0.3,
         1,
     ),
     (
@@ -148,16 +155,52 @@ class MultiAgentDebate:
         self.repetition_penalty = repetition_penalty
         self.refine_samples = max(1, refine_samples)
 
-    def _propose_candidates(self, task_prompt: str, code_prefix: str) -> list[tuple[str, str, str]]:
+    def _propose_single_primary(self, task_prompt: str, code_prefix: str) -> list[tuple[str, str, str]]:
+        msgs = [
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    "Complete the following Python function. "
+                    "Return ONLY valid Python code inside ```python ... ```.\n\n"
+                    f"{task_prompt}"
+                ),
+            },
+        ]
+        raw = self.engine.chat(
+            msgs,
+            max_new_tokens=max(512, self.max_new_tokens),
+            temperature=0.0,
+            repetition_penalty=self.repetition_penalty,
+        )
+        code = extract_python_code(raw, prompt=code_prefix)
+        return [("primary", code, raw)] if code.strip() else []
+
+    def _propose_candidates(
+        self,
+        task_prompt: str,
+        code_prefix: str,
+        skip_primary: bool = False,
+        existing_codes: set[str] | None = None,
+    ) -> list[tuple[str, str, str]]:
         """Retorna lista de `(role, extracted_code, raw_output)` deduplicada."""
-        user_msg = (
+        primary_msg = (
+            "Complete the following Python function. "
+            "Return ONLY valid Python code inside ```python ... ```.\n\n"
+            f"{task_prompt}"
+        )
+        specialist_msg = (
             "Solve the following Python task. Return ONLY valid Python code inside ```python ... ```.\n\n"
             f"{task_prompt}"
         )
         proposals: list[tuple[str, str, str]] = []
-        seen_codes: set[str] = set()
+        seen_codes: set[str] = set(existing_codes or ())
 
         for role, sys_prompt, temp, n_samples in _PROPOSER_ROLES:
+            if skip_primary and role == "primary":
+                continue
+            user_msg = primary_msg if role == "primary" else specialist_msg
+            tokens_budget = max(512, self.max_new_tokens) if role == "primary" else self.max_new_tokens
             msgs = [
                 {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": user_msg},
@@ -166,7 +209,7 @@ class MultiAgentDebate:
                 raw_outputs = [
                     self.engine.chat(
                         msgs,
-                        max_new_tokens=self.max_new_tokens,
+                        max_new_tokens=tokens_budget,
                         temperature=temp,
                         repetition_penalty=self.repetition_penalty,
                     )
@@ -175,7 +218,7 @@ class MultiAgentDebate:
                 raw_outputs = self.engine.chat_batch(
                     msgs,
                     num_samples=n_samples,
-                    max_new_tokens=self.max_new_tokens,
+                    max_new_tokens=tokens_budget,
                     temperature=temp,
                     repetition_penalty=self.repetition_penalty,
                 )
@@ -325,9 +368,39 @@ class MultiAgentDebate:
             if effective_tests:
                 transcript.append({"stage": "qa_adversarial", "summary": effective_tests[:400]})
 
-        proposals = self._propose_candidates(task_prompt, code_prefix=code_prefix)
-        seen_codes = {code.strip() for _, code, _ in proposals}
-        evaluated = self._evaluate_proposals(proposals, effective_tests, code_prefix=code_prefix)
+        primary_props = self._propose_single_primary(task_prompt, code_prefix=code_prefix)
+        primary_eval = self._evaluate_proposals(primary_props, effective_tests, code_prefix=code_prefix)
+        seen_codes = {code.strip() for _, code, _ in primary_props}
+        if primary_eval and primary_eval[0].passed and bool(effective_tests):
+            best_p = primary_eval[0]
+            transcript.append(
+                {
+                    "stage": "round_1_primary_fastpass",
+                    "summary": f"passed=True | role={best_p.role}",
+                }
+            )
+            return DebateResult(
+                code=best_p.code,
+                passed=True,
+                syntax_error=False,
+                rounds_used=1,
+                winning_role=best_p.role,
+                feedback=best_p.feedback,
+                tests_used=effective_tests,
+                candidates_tested=len(primary_eval),
+                transcript=transcript,
+                dpo_pair=None,
+            )
+
+        spec_props = self._propose_candidates(
+            task_prompt,
+            code_prefix=code_prefix,
+            skip_primary=True,
+            existing_codes=seen_codes,
+        )
+        seen_codes.update(code.strip() for _, code, _ in spec_props)
+        spec_eval = self._evaluate_proposals(spec_props, effective_tests, code_prefix=code_prefix)
+        evaluated = sorted(primary_eval + spec_eval, key=lambda c: (-c.score, len(c.code)))
         total_tested = len(evaluated)
 
         if not evaluated:

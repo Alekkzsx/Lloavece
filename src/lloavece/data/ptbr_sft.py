@@ -17,7 +17,7 @@ from lloavece.self_improve.sandbox import has_valid_python_blocks
 _PTBR_TEMPLATES: list[tuple[str, str]] = [
     (
         "Escreva uma função Python `{sig}` para resolver o problema abaixo.\n\n**Descrição:** {desc}",
-        "Aqui está a implementação em Python para `{name}`:\n\n```python\n{code}\n```",
+        "Aqui está a implementação em Python para `{name}`, tratando os requisitos principais de forma direta:\n\n```python\n{code}\n```",
     ),
     (
         "Implemente `{name}` em Python seguindo exatamente esta especificação:\n{desc}",
@@ -29,7 +29,11 @@ _PTBR_TEMPLATES: list[tuple[str, str]] = [
     ),
     (
         "Como escrever a função `{name}` em Python?\nRequisito: {desc}",
-        "Você pode implementar `{name}` da seguinte forma:\n\n```python\n{code}\n```",
+        "Você pode implementar `{name}` da seguinte forma clara e idiomática:\n\n```python\n{code}\n```",
+    ),
+    (
+        "Explique brevemente em português e escreva a função Python `{sig}`.\nObjetivo: {desc}",
+        "A função `{name}` resolve o problema processando a entrada e retornando o resultado esperado:\n\n```python\n{code}\n```",
     ),
 ]
 
@@ -169,6 +173,45 @@ CORE_PTBR_ANCHORS: list[dict[str, Any]] = [
                 "content": (
                     "Para evitar *Path Traversal*, resolva os dois caminhos com `.resolve()` e valide se o destino continua dentro do diretório base:\n\n"
                     "```python\nfrom pathlib import Path\n\ndef caminho_seguro(base: str, caminho_usuario: str) -> bool:\n    raiz = Path(base).resolve()\n    alvo = (raiz / caminho_usuario).resolve()\n    return alvo == raiz or raiz in alvo.parents\n```"
+                ),
+            },
+        ]
+    },
+    {
+        "messages": [
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT},
+            {"role": "user", "content": "Explique brevemente em português e escreva a função Python `def sum_even(nums):` que retorna a soma dos números pares."},
+            {
+                "role": "assistant",
+                "content": (
+                    "Para somar apenas os números pares de uma lista em Python, filtramos os valores divisíveis por 2 (`num % 2 == 0`) e aplicamos `sum()`:\n\n"
+                    "```python\ndef sum_even(nums: list[int]) -> int:\n    return sum(num for num in nums if num % 2 == 0)\n```"
+                ),
+            },
+        ]
+    },
+    {
+        "messages": [
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT},
+            {"role": "user", "content": "Escreva um decorador de retry em Python com backoff e explique como ele funciona em português."},
+            {
+                "role": "assistant",
+                "content": (
+                    "Um decorador de *retry* reexecuta a função quando ocorre uma exceção temporária, aumentando o tempo de espera a cada tentativa:\n\n"
+                    "```python\nimport functools\nimport time\n\ndef retry(tentativas: int = 3, atraso: float = 0.5):\n    def decorator(fn):\n        @functools.wraps(fn)\n        def wrapper(*args, **kwargs):\n            ultima_exc = None\n            for i in range(tentativas):\n                try:\n                    return fn(*args, **kwargs)\n                except Exception as exc:\n                    ultima_exc = exc\n                    if i + 1 < tentativas:\n                        time.sleep(atraso * (2 ** i))\n            raise ultima_exc\n        return wrapper\n    return decorator\n```"
+                ),
+            },
+        ]
+    },
+    {
+        "messages": [
+            {"role": "system", "content": CHAT_SYSTEM_PROMPT},
+            {"role": "user", "content": "Por que usar índices compostos no SQL/PostgreSQL em filtros com `WHERE status = ... ORDER BY created_at DESC`?"},
+            {
+                "role": "assistant",
+                "content": (
+                    "Um índice composto na ordem `(status, created_at DESC)` permite ao banco filtrar pela igualdade exata de `status` e já ler os registros ordenados por `created_at` sem precisar ordenar tudo na memória (*Sort*). "
+                    "A coluna de igualdade vem sempre antes da coluna de ordenação/intervalo para aproveitar a estrutura B-Tree."
                 ),
             },
         ]
