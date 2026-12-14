@@ -12,6 +12,7 @@ from lloavece.model.config import LloaveceConfig
 from lloavece.model.transformer import LloaveceModel
 from lloavece.tokenizer.bpe import CodeTokenizer
 from lloavece.train.dataset import format_chat_messages
+from lloavece.train.hardware import get_xla_device, is_xla_device
 
 
 class LloaveceEngine:
@@ -28,7 +29,11 @@ class LloaveceEngine:
         self.config = LloaveceConfig.load(self.model_dir / "config.json")
 
         if device == "auto":
-            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            if torch.cuda.is_available():
+                self.device = torch.device("cuda")
+            else:
+                xla_dev = get_xla_device()
+                self.device = xla_dev if xla_dev is not None else torch.device("cpu")
         else:
             self.device = torch.device(device)
 
@@ -45,10 +50,12 @@ class LloaveceEngine:
 
         if fp16_path.exists():
             self.model = LloaveceModel(self.config)
-            state = torch.load(fp16_path, map_location=self.device, weights_only=False)
+            state = torch.load(fp16_path, map_location="cpu", weights_only=False)
             self.model.load_state_dict(state)
             if self.device.type == "cuda":
                 self.model.half().to(self.device)
+            elif is_xla_device(self.device):
+                self.model.bfloat16().to(self.device)
             else:
                 self.model.float().to(self.device)
         elif int8_path.exists() and self.device.type == "cpu":

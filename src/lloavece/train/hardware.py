@@ -26,10 +26,45 @@ _PROFILES: dict[str, tuple[int, int, int, int, bool, bool, int, int, int]] = {
     # (rft_b, rft_acc, dpo_b, dpo_acc, grad_ckpt, dpo_grad_ckpt, rollout_p_b, eval_p_b, num_workers)
     "a100_80": (8, 4, 4, 4, False, False, 8, 20, 2),
     "a100_40": (4, 8, 4, 4, False, True, 4, 10, 2),
+    "tpu_v6e": (4, 8, 4, 4, True, True, 4, 10, 0),
     "l4": (4, 8, 2, 8, True, True, 2, 5, 0),
     "t4": (2, 16, 2, 8, True, True, 1, 2, 0),
     "cpu": (2, 8, 1, 8, False, False, 1, 1, 0),
 }
+
+
+def get_xla_device() -> torch.device | None:
+    """Retorna o device TPU/XLA caso `torch_xla` esteja disponível e ativo."""
+    try:
+        import torch_xla  # type: ignore[import-not-found]
+
+        return torch_xla.device()
+    except Exception:
+        try:
+            import torch_xla.core.xla_model as xm  # type: ignore[import-not-found]
+
+            return xm.xla_device()
+        except Exception:
+            return None
+
+
+def is_xla_device(device: torch.device) -> bool:
+    return device.type in ("xla", "tpu")
+
+
+def xla_mark_step() -> None:
+    """Dispara a execução do grafo compilado na TPU (XLA)."""
+    try:
+        import torch_xla  # type: ignore[import-not-found]
+
+        torch_xla.sync()
+    except Exception:
+        try:
+            import torch_xla.core.xla_model as xm  # type: ignore[import-not-found]
+
+            xm.mark_step()
+        except Exception:
+            pass
 
 
 def detect_gpu_profile(
@@ -38,7 +73,8 @@ def detect_gpu_profile(
     vram_gb_override: float | None = None,
     device_name_override: str | None = None,
 ) -> HardwareProfile:
-    """Detecta a GPU ativa e retorna o perfil que extrai máxima velocidade sem OOM."""
+    """Detecta a GPU ou TPU ativa e retorna o perfil que extrai máxima velocidade sem OOM."""
+    xla_dev: torch.device | None = None
     if vram_gb_override is not None:
         vram_gb = float(vram_gb_override)
         device_name = device_name_override or f"MockGPU-{vram_gb:.0f}GB"
@@ -48,13 +84,18 @@ def detect_gpu_profile(
         device_name = props.name
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.set_float32_matmul_precision("high")
+    elif (xla_dev := get_xla_device()) is not None:
+        vram_gb = 32.0
+        device_name = f"Google Cloud TPU ({xla_dev})"
     else:
         vram_gb = 0.0
         device_name = "CPU"
 
     key = profile_override.strip().lower()
     if key == "auto":
-        if vram_gb >= 70.0:
+        if xla_dev is not None:
+            key = "tpu_v6e"
+        elif vram_gb >= 70.0:
             key = "a100_80"
         elif vram_gb >= 36.0:
             key = "a100_40"

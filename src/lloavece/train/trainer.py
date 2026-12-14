@@ -16,6 +16,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from lloavece.model.config import LloaveceConfig
 from lloavece.model.transformer import LloaveceModel, MoEFeedForward
+from lloavece.train.hardware import get_xla_device, is_xla_device, xla_mark_step
 
 
 @dataclass
@@ -49,6 +50,9 @@ def _resolve_device_and_dtype(dtype_pref: str) -> tuple[torch.device, torch.dtyp
         if dtype_pref in ("fp16", "auto"):
             return device, torch.float16
         return device, torch.float32
+    xla_dev = get_xla_device()
+    if xla_dev is not None:
+        return xla_dev, torch.bfloat16
     return torch.device("cpu"), torch.float32
 
 
@@ -79,6 +83,18 @@ def _is_fuse_mount(path: Path) -> bool:
     return str(path).startswith("/content/drive")
 
 
+def _to_cpu_tree(obj: object) -> object:
+    if isinstance(obj, torch.Tensor):
+        return obj.detach().cpu()
+    if isinstance(obj, dict):
+        return {k: _to_cpu_tree(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_to_cpu_tree(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_to_cpu_tree(v) for v in obj)
+    return obj
+
+
 def save_checkpoint(
     path: Path,
     model: LloaveceModel,
@@ -89,15 +105,16 @@ def save_checkpoint(
     include_optimizer: bool = True,
 ) -> None:
     """Salva checkpoint via disco local (/tmp) antes de copiar para evitar travamentos no DriveFS."""
+    xla_mark_step()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, object] = {
         "step": step,
         "loss": loss,
         "model_config": model.config.to_dict(),
-        "model_state": model.state_dict(),
+        "model_state": _to_cpu_tree(model.state_dict()),
     }
     if include_optimizer:
-        payload["optimizer_state"] = optimizer.state_dict()
+        payload["optimizer_state"] = _to_cpu_tree(optimizer.state_dict())
 
     fd, tmp_name = tempfile.mkstemp(prefix="lloavece_ckpt_", suffix=".pt")
     os.close(fd)
@@ -212,8 +229,12 @@ def train_model(
 ) -> Path:
     """Treina o modelo Lloavece com suporte a retomada automática e congelamento seletivo."""
     device, amp_dtype = _resolve_device_and_dtype(train_cfg.dtype)
-    model = model.to(device)
-    if train_cfg.gradient_checkpointing and device.type == "cuda":
+    is_tpu = is_xla_device(device)
+    if is_tpu:
+        model = model.to(device=device, dtype=torch.bfloat16)
+    else:
+        model = model.to(device)
+    if train_cfg.gradient_checkpointing and (device.type == "cuda" or is_tpu):
         model.gradient_checkpointing = True
 
     if init_weights_from is not None and Path(init_weights_from).exists():
@@ -306,7 +327,7 @@ def train_model(
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
 
-            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+            with torch.amp.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_amp):
                 logits, loss, _ = model(x, targets=y)
                 assert loss is not None
                 if train_cfg.z_loss_weight > 0:
@@ -315,6 +336,8 @@ def train_model(
                 scaled_loss = loss / train_cfg.grad_accum_steps
 
             scaler.scale(scaled_loss).backward()
+            if is_tpu:
+                xla_mark_step()
             step_loss += float(loss.item()) / train_cfg.grad_accum_steps
 
         if train_cfg.grad_clip > 0:
@@ -323,6 +346,8 @@ def train_model(
 
         scaler.step(optimizer)
         scaler.update()
+        if is_tpu:
+            xla_mark_step()
 
         running_loss += step_loss
         if (step + 1) % train_cfg.log_every == 0 or step == start_step:

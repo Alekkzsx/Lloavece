@@ -14,6 +14,7 @@ from torch.utils.data import DataLoader, Dataset
 from lloavece.model.transformer import LloaveceModel
 from lloavece.tokenizer.bpe import CodeTokenizer
 from lloavece.train.dataset import format_chat_messages
+from lloavece.train.hardware import is_xla_device, xla_mark_step
 from lloavece.train.trainer import (
     _STEP_CKPT_RE,
     _load_best_resume_checkpoint,
@@ -140,7 +141,11 @@ def _precompute_reference_logprobs(
     use_amp: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Calcula `ref_w` e `ref_l` em passagem única antes do DPO para liberar VRAM da GPU."""
-    ref_model = ref_model.to(device)
+    is_tpu = is_xla_device(device)
+    if is_tpu:
+        ref_model = ref_model.to(device=device, dtype=torch.bfloat16)
+    else:
+        ref_model = ref_model.to(device)
     ref_model.eval()
     loader = DataLoader(dataset, batch_size=max(2, batch_size), shuffle=False)
     ref_w_chunks: list[torch.Tensor] = []
@@ -149,9 +154,11 @@ def _precompute_reference_logprobs(
         for cx, cy, rx, ry in loader:
             cx, cy = cx.to(device, non_blocking=True), cy.to(device, non_blocking=True)
             rx, ry = rx.to(device, non_blocking=True), ry.to(device, non_blocking=True)
-            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+            with torch.amp.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_amp):
                 ref_w_chunks.append(_sequence_logprobs(ref_model, cx, cy).detach().cpu())
                 ref_l_chunks.append(_sequence_logprobs(ref_model, rx, ry).detach().cpu())
+            if is_tpu:
+                xla_mark_step()
     return torch.cat(ref_w_chunks, dim=0), torch.cat(ref_l_chunks, dim=0)
 
 
@@ -164,6 +171,7 @@ def train_dpo(
 ) -> Path:
     """Alinha `policy_model` com pares DPO mantendo `ref_model` congelado como âncora KL."""
     device, amp_dtype = _resolve_device_and_dtype(cfg.dtype)
+    is_tpu = is_xla_device(device)
     use_amp = device.type == "cuda" and amp_dtype in (torch.float16, torch.bfloat16)
 
     ref_model.eval()
@@ -185,11 +193,13 @@ def train_dpo(
         ref_model.to("cpu")
         if device.type == "cuda":
             torch.cuda.empty_cache()
+        elif is_tpu:
+            xla_mark_step()
     else:
-        ref_model = ref_model.to(device)
+        ref_model = ref_model.to(device=device, dtype=torch.bfloat16) if is_tpu else ref_model.to(device)
 
-    policy_model = policy_model.to(device)
-    if cfg.gradient_checkpointing and device.type == "cuda":
+    policy_model = policy_model.to(device=device, dtype=torch.bfloat16) if is_tpu else policy_model.to(device)
+    if cfg.gradient_checkpointing and (device.type == "cuda" or is_tpu):
         policy_model.gradient_checkpointing = True
 
     optimizer = torch.optim.AdamW(
@@ -253,11 +263,11 @@ def train_dpo(
                 ref_l = ref_l_table[idxs].to(device, non_blocking=True)
             else:
                 with torch.no_grad():
-                    with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    with torch.amp.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_amp):
                         ref_w = _sequence_logprobs(ref_model, cx, cy)
                         ref_l = _sequence_logprobs(ref_model, rx, ry)
 
-            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+            with torch.amp.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_amp):
                 pi_w = _sequence_logprobs(policy_model, cx, cy)
                 pi_l = _sequence_logprobs(policy_model, rx, ry)
                 logits_diff = (pi_w - ref_w) - (pi_l - ref_l)
@@ -265,6 +275,8 @@ def train_dpo(
                 scaled = loss / cfg.grad_accum_steps
 
             scaler.scale(scaled).backward()
+            if is_tpu:
+                xla_mark_step()
             step_loss += float(loss.item()) / cfg.grad_accum_steps
 
         if cfg.grad_clip > 0:
@@ -273,6 +285,8 @@ def train_dpo(
 
         scaler.step(optimizer)
         scaler.update()
+        if is_tpu:
+            xla_mark_step()
 
         running_loss += step_loss
         if (step + 1) % cfg.log_every == 0 or step == start_step:

@@ -140,7 +140,7 @@ def main() -> None:
     parser.add_argument("--work-subdir", default="self_improve", help="Subpasta de trabalho em checkpoints/moe_upcycle")
     parser.add_argument("--require-thought", action="store_true", help="Incentiva planejamento em <|thought|> antes do código")
     parser.add_argument("--save-every", type=int, default=100)
-    parser.add_argument("--gpu-profile", default="auto", choices=["auto", "a100_80", "a100_40", "l4", "t4", "cpu"])
+    parser.add_argument("--gpu-profile", default="auto", choices=["auto", "a100_80", "a100_40", "tpu_v6e", "l4", "t4", "cpu"])
     parser.add_argument("--no-acecode", action="store_true", help="Desativa TIGER-Lab/AceCode-87K nos desafios")
     parser.add_argument("--force-grad-ckpt", action="store_true")
     args = parser.parse_args()

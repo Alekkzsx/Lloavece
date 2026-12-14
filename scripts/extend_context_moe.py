@@ -83,12 +83,12 @@ def main() -> None:
     parser.add_argument("--sft-seq-len", type=int, default=4096)
     parser.add_argument("--save-every", type=int, default=150)
     parser.add_argument("--mbpp-limit", type=int, default=20)
-    parser.add_argument("--gpu-profile", default="auto", choices=["auto", "a100_80", "a100_40", "l4", "t4", "cpu"])
+    parser.add_argument("--gpu-profile", default="auto", choices=["auto", "a100_80", "a100_40", "tpu_v6e", "l4", "t4", "cpu"])
     args = parser.parse_args()
 
     profile = detect_gpu_profile(args.gpu_profile)
     # Em seq_len=8192, mantemos microbatch reduzido e gradient_checkpointing=True para zero risco de OOM
-    long_bs = 2 if profile.name == "a100_80" else 1
+    long_bs = 2 if profile.name in ("a100_80", "tpu_v6e") else 1
     long_accum = max(1, 32 // long_bs)
     print(
         f"[Hardware 8K] GPU={profile.device_name} -> cpt_batch={long_bs}x{long_accum} (seq={args.target_seq_len})",

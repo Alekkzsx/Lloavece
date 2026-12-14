@@ -198,9 +198,15 @@ class MoEFeedForward(nn.Module):
         p_i = router_probs.mean(dim=0)
         aux_loss = self.n_experts * torch.sum(f_i * p_i)
 
-        # Despacho ordenado em lote único (reduz N syncs por camada para apenas 1)
+        # Despacho estático para TPU/XLA (evita recompilação por shapes dinâmicos) ou ordenado em CUDA/CPU
         routed_out = torch.zeros_like(x_flat)
-        if n_tokens > 0:
+        if n_tokens > 0 and x_flat.device.type in ("xla", "tpu"):
+            dispatch_weights = torch.zeros(n_tokens, self.n_experts, device=x_flat.device, dtype=x_flat.dtype)
+            dispatch_weights.scatter_add_(1, top_idx, top_weights)
+            for expert_idx, expert in enumerate(self.experts):
+                w = dispatch_weights[:, expert_idx : expert_idx + 1]
+                routed_out = routed_out + expert(x_flat) * w
+        elif n_tokens > 0:
             flat_idx = top_idx.reshape(-1)
             flat_w = top_weights.reshape(-1, 1)
             token_ids = torch.arange(n_tokens, device=x_flat.device).repeat_interleave(self.top_k)

@@ -152,7 +152,7 @@ def main() -> None:
     parser.add_argument("--debate-rounds", type=int, default=2)
     parser.add_argument("--skip-debate", action="store_true")
     parser.add_argument("--export-int8", action="store_true")
-    parser.add_argument("--gpu-profile", default="auto", choices=["auto", "a100_80", "a100_40", "l4", "t4", "cpu"])
+    parser.add_argument("--gpu-profile", default="auto", choices=["auto", "a100_80", "a100_40", "tpu_v6e", "l4", "t4", "cpu"])
     args = parser.parse_args()
 
     profile = detect_gpu_profile(args.gpu_profile)
