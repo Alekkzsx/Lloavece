@@ -411,7 +411,7 @@ def test_hardware_profile_selection_and_batched_eval(tmp_path: Path) -> None:
     assert pl4.name == "l4" and pl4.gradient_checkpointing is True and pl4.rft_batch_size == 4
     assert pcpu.name == "cpu" and pcpu.eval_prompt_batch == 1
     ptpu = detect_gpu_profile("tpu_v6e", vram_gb_override=32.0, device_name_override="Google Cloud TPU v6e-1")
-    assert ptpu.name == "tpu_v6e" and ptpu.rft_batch_size == 4 and ptpu.eval_prompt_batch == 10
+    assert ptpu.name == "tpu_v6e" and ptpu.rft_batch_size == 12 and ptpu.eval_prompt_batch == 20 and ptpu.gradient_checkpointing is False
 
     tok = CodeTokenizer.train(["def f(x):\n    return x\n" * 6], vocab_size=300, min_frequency=1)
     tok_path = tmp_path / "tokenizer.json"

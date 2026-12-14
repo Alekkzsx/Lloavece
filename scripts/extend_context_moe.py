@@ -88,7 +88,7 @@ def main() -> None:
 
     profile = detect_gpu_profile(args.gpu_profile)
     # Em seq_len=8192, mantemos microbatch reduzido e gradient_checkpointing=True para zero risco de OOM
-    long_bs = 2 if profile.name in ("a100_80", "tpu_v6e") else 1
+    long_bs = 4 if profile.name == "tpu_v6e" else (2 if profile.name == "a100_80" else 1)
     long_accum = max(1, 32 // long_bs)
     print(
         f"[Hardware 8K] GPU={profile.device_name} -> cpt_batch={long_bs}x{long_accum} (seq={args.target_seq_len})",
@@ -136,7 +136,7 @@ def main() -> None:
                 save_every=args.save_every,
                 log_every=10,
                 lr_schedule="cosine",
-                gradient_checkpointing=True,
+                gradient_checkpointing=(profile.name != "tpu_v6e" or args.sft_seq_len >= 8192),
                 num_workers=profile.num_workers,
             ),
             resume_from=find_latest_checkpoint(cpt_dir),
@@ -173,7 +173,7 @@ def main() -> None:
                 save_every=args.save_every,
                 log_every=10,
                 lr_schedule="cosine",
-                gradient_checkpointing=True,
+                gradient_checkpointing=(profile.name != "tpu_v6e" or args.sft_seq_len >= 8192),
                 num_workers=profile.num_workers,
             ),
             resume_from=find_latest_checkpoint(sft_dir),
