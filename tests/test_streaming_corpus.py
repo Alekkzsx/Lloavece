@@ -113,7 +113,8 @@ def test_default_polyglot_catalog_balance_and_diversity() -> None:
         "devops_helm",
         "swe_rebench_prs",
         "swe_smith_traj",
-        "se_security",
+        "se_crypto",
+        "se_reveng",
         "se_dba",
         "gretel_sql",
         "fw2_por_Latn",
@@ -193,7 +194,7 @@ def test_all_engineering_formatters() -> None:
     assert format_row_for_source({**traj_row, "resolved": False}, s_traj) is None
 
     # 5. stackexchange_md
-    s_se = StreamSource("se_security", "repo", "security.stackexchange.com", formatter="stackexchange_md")
+    s_se = StreamSource("se_crypto", "repo", "crypto.stackexchange.com", formatter="stackexchange_md")
     out_se = format_row_for_source(
         {
             "Title": "How to prevent SSRF in backend webhooks?",
@@ -326,11 +327,17 @@ def test_decontamination_dedup_and_o1_cursor_resume(tmp_path: Path) -> None:
             ds.load_state_dict(saved["hf_state_dict"])
         return ds, iter(ds)
 
+    # Texto comum em inglês/português contendo 'f', 'add', 'solve', etc. NÃO deve ser bloqueado
+    clean_en = "In software engineering, we solve fast addition and search problems using efficient algorithms in Rust and Go. " * 2
+    assert is_clean_prose_text(clean_en)
+    from lloavece.self_improve.challenges import is_contaminated
+    assert is_contaminated(clean_en, extra_forbidden={"f", "add", "solve", "special_humaneval_fn"}) is False
+
     mixer1 = PolyglotEngineeringStreamMixer(
         sources,
         max_open_streams=4,
         seed=42,
-        extra_forbidden_names={"special_humaneval_fn"},
+        extra_forbidden_names={"f", "add", "solve", "special_humaneval_fn"},
         stream_factory=factory,
     )
     st1 = mixer1.build_chunk(tok, tmp_path / "c0.bin", target_tokens=2000)

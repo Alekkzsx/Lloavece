@@ -25,15 +25,21 @@ class CodingChallenge:
 
 
 def is_contaminated(text: str, extra_forbidden: set[str] | None = None) -> bool:
-    """Impede vazamento de tarefas do Lloavece-Eval ou do MBPP held-out no treino."""
+    """Impede vazamento de tarefas do Lloavece-Eval, MBPP ou HumanEval held-out no treino."""
     low = text.lower()
     for name in EVAL_FORBIDDEN_NAMES:
         if f"def {name}(" in low or f" {name}(" in low:
             return True
     if extra_forbidden:
         for marker in extra_forbidden:
-            if marker and marker in low:
-                return True
+            if not marker:
+                continue
+            if " " in marker or "(" in marker:
+                if marker in low:
+                    return True
+            elif len(marker) >= 4:
+                if f"def {marker}(" in low or f" {marker}(" in low or f"\n{marker}(" in low:
+                    return True
     return False
 
 
