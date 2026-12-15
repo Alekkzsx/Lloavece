@@ -297,6 +297,9 @@ def train_model(
         shuffle=True,
         drop_last=len(dataset) >= train_cfg.batch_size,
         num_workers=train_cfg.num_workers,
+        pin_memory=device.type == "cuda",
+        persistent_workers=train_cfg.num_workers > 0,
+        prefetch_factor=4 if train_cfg.num_workers > 0 else None,
     )
     if len(loader) == 0:
         raise ValueError("Dataset vazio para treinamento.")

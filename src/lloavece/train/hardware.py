@@ -26,8 +26,8 @@ _PROFILES: dict[str, tuple[int, int, int, int, bool, bool, int, int, int]] = {
     # (rft_b, rft_acc, dpo_b, dpo_acc, grad_ckpt, dpo_grad_ckpt, rollout_p_b, eval_p_b, num_workers)
     "a100_80": (8, 4, 4, 4, False, False, 8, 20, 2),
     "a100_40": (4, 8, 4, 4, False, True, 4, 10, 2),
-    "tpu_v6e": (24, 1, 12, 1, True, True, 16, 20, 4),
-    "l4": (4, 8, 2, 8, True, True, 2, 5, 0),
+    "tpu_v6e": (12, 3, 8, 4, False, True, 16, 20, 4),
+    "l4": (4, 8, 2, 8, True, True, 2, 5, 4),
     "t4": (2, 16, 2, 8, True, True, 1, 2, 0),
     "cpu": (2, 8, 1, 8, False, False, 1, 1, 0),
 }

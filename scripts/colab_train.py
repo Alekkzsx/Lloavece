@@ -20,6 +20,7 @@ from lloavece.runtime.engine import LloaveceEngine
 from lloavece.tokenizer.bpe import CodeTokenizer
 from lloavece.train.dataset import BinaryTokenDataset, SFTDataset, build_pretrain_bin, iter_code_texts
 from lloavece.train.export import export_model
+from lloavece.train.hardware import detect_gpu_profile
 from lloavece.train.trainer import TrainConfig, load_model_from_checkpoint, train_model
 
 
@@ -39,6 +40,12 @@ def main() -> None:
     parser.add_argument("--grad-accum", type=int, default=4)
     parser.add_argument("--save-every", type=int, default=10)
     args = parser.parse_args()
+    hardware = detect_gpu_profile()
+    print(
+        f"[Hardware] {hardware.device_name} | perfil={hardware.name} | "
+        f"DataLoader workers={hardware.num_workers} | batch={args.batch_size} x acumulação={args.grad_accum}",
+        flush=True,
+    )
 
     drive = Path(args.drive_dir)
     drive.mkdir(parents=True, exist_ok=True)
@@ -95,6 +102,7 @@ def main() -> None:
             save_every=args.save_every,
             log_every=10,
             lr_schedule="wsd",
+            num_workers=hardware.num_workers,
         ),
         resume_from=latest_pre if latest_pre.exists() else None,
     )
@@ -124,6 +132,7 @@ def main() -> None:
                 save_every=args.save_every,
                 log_every=10,
                 lr_schedule="cosine",
+                num_workers=hardware.num_workers,
             ),
             resume_from=latest_anneal if latest_anneal.exists() else None,
         )
@@ -149,6 +158,7 @@ def main() -> None:
                 save_every=args.save_every,
                 log_every=10,
                 lr_schedule="cosine",
+                num_workers=hardware.num_workers,
             ),
             resume_from=latest_sft if latest_sft.exists() else None,
         )
