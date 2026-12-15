@@ -1,0 +1,998 @@
+"""Motor de pré-treinamento contínuo em streaming poliglota (32+ linguagens SWE + 11 idiomas).
+
+Características principais:
+- 6 pilares balanceados (100% públicos, non-gated, Parquet nativo no Hugging Face):
+  1. Código Poliglota Total (26%): 32 linguagens (Sistemas/Hardware, Web, Enterprise/Mobile,
+     Funcional/Dados, Infra/DevOps/IaC) via github-code-2025-language-split + stack-v3-devops.
+  2. Engenharia de Software Real (16%): 101M artigos/docs técnicos, algoritmos multi-linguagem,
+     126K Pull Requests com diffs/testes, 24K trajetórias agênticas, StackExchange 2025
+     (Arquitetura, Segurança, DBA, DevOps, Linux, CS, Code Review), SQL e Codeforces CoT.
+  3. Matemática & Raciocínio Formal (16%): finemath-4plus, infiwebmath-4plus, open-web-math.
+  4. Conhecimento Geral & Ciência EN (15%): fineweb-edu (~1,3T tokens) + cosmopedia-v2.
+  5. Português Nativo PT-BR / PT (12%): fineweb-2 (por_Latn).
+  6. 9 Principais Idiomas Globais (15%): ES, ZH, FR, DE, JA, RU, IT, AR, KO (fineweb-2).
+- Rotação controlada de sub-fontes (`<= max_open_streams` conexões HTTP simultâneas por chunk)
+  garantindo cobertura de todas as 50+ fontes sem estourar rate-limit do HF Hub.
+- Persistência de cursor O(1) via `IterableDataset.state_dict()` + fallback `docs_consumed`.
+- Double-buffering assíncrono em System RAM (`/dev/shm`) via `AsyncChunkPrefetcher`.
+- Descontaminação estrita (Lloavece-Eval, MBPP, HumanEval) + deduplicação cross-chunk em RAM.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+import copy
+from dataclasses import dataclass, field
+import hashlib
+import html
+import json
+import os
+from pathlib import Path
+import queue
+import random
+import re
+import shutil
+import tempfile
+import threading
+import time
+from typing import Any, Callable, Iterable, Iterator
+
+import numpy as np
+
+from lloavece.self_improve.challenges import is_contaminated
+from lloavece.tokenizer.bpe import CodeTokenizer
+from lloavece.train.dataset import apply_fim_transform, is_high_quality_code
+
+
+_HTML_PRE_CODE_RE = re.compile(r"<pre[^>]*><code[^>]*>(.*?)</code></pre>", re.DOTALL | re.IGNORECASE)
+_HTML_CODE_RE = re.compile(r"<code[^>]*>(.*?)</code>", re.DOTALL | re.IGNORECASE)
+_HTML_BR_RE = re.compile(r"<(?:br|/p|/div|/li|/h[1-6])\s*/?>", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_THINK_OPEN_RE = re.compile(r"<think>", re.IGNORECASE)
+_THINK_CLOSE_RE = re.compile(r"</think>", re.IGNORECASE)
+_MULTI_NL_RE = re.compile(r"\n{3,}")
+
+
+@dataclass(frozen=True)
+class StreamSource:
+    """Especificação declarativa de uma fonte Parquet em streaming."""
+
+    name: str
+    repo_id: str
+    config: str | None = None
+    split: str = "train"
+    weight: float = 1.0
+    pillar: str = "code_polyglot"
+    family: str = "code_systems"
+    formatter: str = "plain_text"
+    text_field: str = "text"
+    apply_fim: bool = False
+    fim_rate: float = 0.35
+    min_int_score: int | None = None
+    min_lang_score: float | None = None
+    lang_tag: str = ""
+    is_code: bool = False
+
+
+def build_default_polyglot_sources(preset: str = "balanced") -> list[StreamSource]:
+    """Retorna o catálogo verificado dos 6 pilares (soma de pesos = 100.0).
+
+    Presets suportados:
+    - `balanced`: 26% Código Poliglota · 16% SWE Real · 16% Matemática · 15% Ciência EN · 12% PT-BR · 15% 9 Idiomas.
+    - `swe_extreme`: reforça Código Poliglota + SWE Real (54% total) mantendo Matemática e 11 idiomas.
+    - `multilingual_heavy`: reforça PT-BR + 9 Idiomas Globais + Conhecimento Geral (52% total).
+    """
+    gh = "hasankursun/github-code-2025-language-split"
+    devops_repo = "Helmcode/stack-v3-devops"
+    se_repo = "HuggingFaceTB/stackexchange_2025_md"
+    fw2 = "HuggingFaceFW/fineweb-2"
+
+    sources: list[StreamSource] = [
+        # =====================================================================
+        # PILAR 1: CÓDIGO POLIGLOTA TOTAL (26.0%) — 32+ linguagens + DevOps/IaC
+        # =====================================================================
+        # Família 1A: Sistemas, Baixo Nível & Hardware RTL (6.5%)
+        StreamSource("gh25_rust", gh, "rust", weight=1.40, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="rust", is_code=True),
+        StreamSource("gh25_cpp", gh, "cpp", weight=1.30, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="cpp", is_code=True),
+        StreamSource("gh25_c", gh, "c", weight=1.10, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="c", is_code=True),
+        StreamSource("gh25_go", gh, "go", weight=1.20, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="go", is_code=True),
+        StreamSource("gh25_zig", gh, "zig", weight=0.45, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="zig", is_code=True),
+        StreamSource("gh25_assembly", gh, "assembly", weight=0.35, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="assembly", is_code=True),
+        StreamSource("gh25_systemverilog", gh, "systemverilog", weight=0.35, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="systemverilog", is_code=True),
+        StreamSource("gh25_verilog", gh, "verilog", weight=0.35, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="verilog", is_code=True),
+        # Família 1B: Web & Full-Stack Moderno (6.0%)
+        StreamSource("gh25_typescript", gh, "typescript", weight=2.00, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="typescript", is_code=True),
+        StreamSource("gh25_javascript", gh, "javascript", weight=1.60, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="javascript", is_code=True),
+        StreamSource("gh25_html", gh, "html", weight=0.70, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="html", is_code=True),
+        StreamSource("gh25_css", gh, "css", weight=0.70, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="css", is_code=True),
+        StreamSource("gh25_vue", gh, "vue", weight=0.50, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="vue", is_code=True),
+        StreamSource("gh25_svelte", gh, "svelte", weight=0.50, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="svelte", is_code=True),
+        # Família 1C: Enterprise, Backend & Mobile (5.5%)
+        StreamSource("gh25_java", gh, "java", weight=1.30, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="java", is_code=True),
+        StreamSource("gh25_csharp", gh, "csharp", weight=1.10, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="csharp", is_code=True),
+        StreamSource("gh25_kotlin", gh, "kotlin", weight=0.85, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="kotlin", is_code=True),
+        StreamSource("gh25_swift", gh, "swift", weight=0.75, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="swift", is_code=True),
+        StreamSource("gh25_dart", gh, "dart", weight=0.55, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="dart", is_code=True),
+        StreamSource("gh25_php", gh, "php", weight=0.50, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="php", is_code=True),
+        StreamSource("gh25_ruby", gh, "ruby", weight=0.45, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="ruby", is_code=True),
+        # Família 1D: Dados, Funcional, Scripting & Smart Contracts (4.5%)
+        StreamSource("gh25_python", gh, "python", weight=1.40, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="python", is_code=True),
+        StreamSource("gh25_sql", gh, "sql", weight=0.70, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="sql", is_code=True),
+        StreamSource("gh25_scala", gh, "scala", weight=0.40, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="scala", is_code=True),
+        StreamSource("gh25_haskell", gh, "haskell", weight=0.35, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="haskell", is_code=True),
+        StreamSource("gh25_elixir", gh, "elixir", weight=0.35, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="elixir", is_code=True),
+        StreamSource("gh25_julia", gh, "julia", weight=0.30, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="julia", is_code=True),
+        StreamSource("gh25_r", gh, "r", weight=0.25, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="r", is_code=True),
+        StreamSource("gh25_lua", gh, "lua", weight=0.25, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="lua", is_code=True),
+        StreamSource("gh25_solidity", gh, "solidity", weight=0.20, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="solidity", is_code=True),
+        StreamSource("gh25_ocaml", gh, "ocaml", weight=0.15, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="ocaml", is_code=True),
+        StreamSource("gh25_clojure", gh, "clojure", weight=0.15, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="clojure", is_code=True),
+        # Família 1E: Infra, Build, Shell & DevOps / IaC (3.5%)
+        StreamSource("gh25_shell", gh, "shell", weight=0.60, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=True, lang_tag="shell", is_code=True),
+        StreamSource("gh25_dockerfile", gh, "dockerfile", weight=0.40, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=True, lang_tag="dockerfile", is_code=True),
+        StreamSource("gh25_yaml", gh, "yaml", weight=0.35, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=False, lang_tag="yaml", is_code=True),
+        StreamSource("gh25_makefile", gh, "makefile", weight=0.30, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=False, lang_tag="makefile", is_code=True),
+        StreamSource("gh25_powershell", gh, "powershell", weight=0.25, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=True, lang_tag="powershell", is_code=True),
+        StreamSource("gh25_toml", gh, "toml", weight=0.20, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=False, lang_tag="toml", is_code=True),
+        StreamSource("devops_terraform", devops_repo, "terraform_module", weight=0.35, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="terraform", is_code=True),
+        StreamSource("devops_helm", devops_repo, "helm_chart", weight=0.30, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="helm", is_code=True),
+        StreamSource("devops_compose", devops_repo, "compose", weight=0.25, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="docker-compose", is_code=True),
+        StreamSource("devops_ansible", devops_repo, "ansible_role", weight=0.20, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="ansible", is_code=True),
+        StreamSource("devops_k8s", devops_repo, "manifest_set", weight=0.15, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="kubernetes", is_code=True),
+        StreamSource("devops_workflow", devops_repo, "workflow", weight=0.15, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="ci-cd", is_code=True),
+
+        # =====================================================================
+        # PILAR 2: ENGENHARIA DE SOFTWARE REAL (16.0%) — Arquitetura, PRs, Diffs, Segurança, DBA
+        # =====================================================================
+        StreamSource("opc_fineweb_code", "OpenCoder-LLM/opc-fineweb-code-corpus", "default", weight=5.50, pillar="swe_engineering", family="swe_docs", formatter="plain_text", text_field="text", is_code=False),
+        StreamSource("opc_algo", "OpenCoder-LLM/opc-annealing-corpus", "algorithmic_corpus", weight=1.40, pillar="swe_engineering", family="swe_algo_code", formatter="plain_text", text_field="text", apply_fim=False, is_code=True),
+        StreamSource("opc_snippet", "OpenCoder-LLM/opc-annealing-corpus", "synthetic_code_snippet", weight=1.00, pillar="swe_engineering", family="swe_algo_code", formatter="plain_text", text_field="text", apply_fim=True, is_code=True),
+        StreamSource("opc_qa", "OpenCoder-LLM/opc-annealing-corpus", "synthetic_qa", weight=1.10, pillar="swe_engineering", family="swe_algo_code", formatter="plain_text", text_field="text", is_code=False),
+        StreamSource("swe_rebench_prs", "nebius/SWE-rebench-V2-PRs", "default", weight=1.40, pillar="swe_engineering", family="swe_prs_agents", formatter="swe_pr", is_code=True),
+        StreamSource("swe_smith_traj", "SWE-bench/SWE-smith-trajectories", "default", weight=0.80, pillar="swe_engineering", family="swe_prs_agents", formatter="swe_trajectory", is_code=True),
+        StreamSource("codeforces_cot", "open-r1/codeforces-cots", "solutions_w_editorials_decontaminated", weight=0.60, pillar="swe_engineering", family="swe_prs_agents", formatter="codeforces_cot", is_code=True),
+        StreamSource("opc_mceval", "OpenCoder-LLM/opc-sft-stage2", "mceval_instruct", weight=0.35, pillar="swe_engineering", family="swe_prs_agents", formatter="opc_sft", is_code=True),
+        StreamSource("opc_package", "OpenCoder-LLM/opc-sft-stage2", "package_instruct", weight=0.35, pillar="swe_engineering", family="swe_prs_agents", formatter="opc_sft", is_code=True),
+        StreamSource("se_stackoverflow", se_repo, "stackoverflow.com", weight=0.70, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_softeng", se_repo, "softwareengineering.stackexchange.com", weight=0.45, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_security", se_repo, "security.stackexchange.com", weight=0.45, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_dba", se_repo, "dba.stackexchange.com", weight=0.40, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_serverfault", se_repo, "serverfault.com", weight=0.30, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_devops", se_repo, "devops.stackexchange.com", weight=0.25, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_cs", se_repo, "cs.stackexchange.com", weight=0.25, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_unix", se_repo, "unix.stackexchange.com", weight=0.20, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_codereview", se_repo, "codereview.stackexchange.com", weight=0.15, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("gretel_sql", "gretelai/synthetic_text_to_sql", "default", weight=0.35, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="text_to_sql", is_code=True),
+
+        # =====================================================================
+        # PILAR 3: MATEMÁTICA, CS & RACIOCÍNIO FORMAL (16.0%)
+        # =====================================================================
+        StreamSource("finemath_4plus", "HuggingFaceTB/finemath", "finemath-4plus", weight=7.00, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text", min_int_score=4),
+        StreamSource("infiwebmath_4plus", "HuggingFaceTB/finemath", "infiwebmath-4plus", weight=5.00, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text", min_int_score=4),
+        StreamSource("open_web_math", "open-web-math/open-web-math", "default", weight=4.00, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text"),
+
+        # =====================================================================
+        # PILAR 4: CONHECIMENTO GERAL, CIÊNCIA & EDUCAÇÃO EN (15.0%)
+        # =====================================================================
+        StreamSource("fineweb_edu", "HuggingFaceFW/fineweb-edu", "default", weight=10.50, pillar="general_en", family="general_en", formatter="plain_text", text_field="text", min_int_score=3),
+        StreamSource("cosmopedia_v2", "HuggingFaceTB/smollm-corpus", "cosmopedia-v2", weight=4.50, pillar="general_en", family="general_en", formatter="plain_text", text_field="text"),
+
+        # =====================================================================
+        # PILAR 5: PORTUGUÊS NATIVO DE ELITE PT-BR / PT (12.0%)
+        # =====================================================================
+        StreamSource("fw2_por_Latn", fw2, "por_Latn", weight=12.00, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="pt"),
+
+        # =====================================================================
+        # PILAR 6: 9 PRINCIPAIS IDIOMAS GLOBAIS (15.0%)
+        # =====================================================================
+        StreamSource("fw2_spa_Latn", fw2, "spa_Latn", weight=2.30, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="es"),
+        StreamSource("fw2_fra_Latn", fw2, "fra_Latn", weight=1.80, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="fr"),
+        StreamSource("fw2_deu_Latn", fw2, "deu_Latn", weight=1.80, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="de"),
+        StreamSource("fw2_ita_Latn", fw2, "ita_Latn", weight=1.40, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="it"),
+        StreamSource("fw2_cmn_Hani", fw2, "cmn_Hani", weight=2.10, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="zh"),
+        StreamSource("fw2_jpn_Jpan", fw2, "jpn_Jpan", weight=1.70, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ja"),
+        StreamSource("fw2_rus_Cyrl", fw2, "rus_Cyrl", weight=1.60, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ru"),
+        StreamSource("fw2_arb_Arab", fw2, "arb_Arab", weight=1.20, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ar"),
+        StreamSource("fw2_kor_Hang", fw2, "kor_Hang", weight=1.10, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ko"),
+    ]
+
+    key = preset.strip().lower()
+    if key == "balanced":
+        return sources
+
+    pillar_scale: dict[str, float]
+    if key == "swe_extreme":
+        pillar_scale = {
+            "code_polyglot": 1.30,
+            "swe_engineering": 1.30,
+            "math_logic": 1.00,
+            "general_en": 0.70,
+            "ptbr": 0.80,
+            "world_languages": 0.65,
+        }
+    elif key == "multilingual_heavy":
+        pillar_scale = {
+            "code_polyglot": 0.80,
+            "swe_engineering": 0.80,
+            "math_logic": 0.85,
+            "general_en": 1.20,
+            "ptbr": 1.25,
+            "world_languages": 1.35,
+        }
+    else:
+        raise ValueError(f"Preset desconhecido: {preset!r}. Use 'balanced', 'swe_extreme' ou 'multilingual_heavy'.")
+
+    scaled = [
+        StreamSource(
+            name=s.name,
+            repo_id=s.repo_id,
+            config=s.config,
+            split=s.split,
+            weight=round(s.weight * pillar_scale.get(s.pillar, 1.0), 4),
+            pillar=s.pillar,
+            family=s.family,
+            formatter=s.formatter,
+            text_field=s.text_field,
+            apply_fim=s.apply_fim,
+            fim_rate=s.fim_rate,
+            min_int_score=s.min_int_score,
+            min_lang_score=s.min_lang_score,
+            lang_tag=s.lang_tag,
+            is_code=s.is_code,
+        )
+        for s in sources
+    ]
+    return scaled
+
+
+def _strip_html_to_markdown(raw: str) -> str:
+    """Converte HTML simples do StackExchange para texto/Markdown limpo preservando código."""
+    if not raw:
+        return ""
+    s = _HTML_PRE_CODE_RE.sub(lambda m: f"\n```\n{html.unescape(m.group(1)).strip()}\n```\n", raw)
+    s = _HTML_CODE_RE.sub(lambda m: f"`{html.unescape(m.group(1))}`", s)
+    s = _HTML_BR_RE.sub("\n", s)
+    s = _HTML_TAG_RE.sub("", s)
+    s = html.unescape(s)
+    return _MULTI_NL_RE.sub("\n\n", s).strip()
+
+
+def _parse_json_maybe(val: Any) -> Any:
+    if isinstance(val, (list, dict)):
+        return val
+    if isinstance(val, str):
+        stripped = val.strip()
+        if stripped.startswith(("[", "{")):
+            try:
+                return json.loads(stripped)
+            except json.JSONDecodeError:
+                return val
+    return val
+
+
+def is_clean_prose_text(
+    text: str,
+    min_chars: int = 120,
+    max_chars: int = 80_000,
+) -> bool:
+    """Filtro universal Unicode (Latim, CJK, Cirílico, Árabe, Hangul) contra spam/boilerplate."""
+    if not text:
+        return False
+    n = len(text)
+    if n < min_chars or n > max_chars:
+        return False
+
+    alnum = sum(1 for ch in text if ch.isalnum())
+    if (alnum / n) < 0.35:
+        return False
+
+    url_count = text.count("http://") + text.count("https://")
+    if url_count > 25 and (url_count * 40) > n * 0.30:
+        return False
+
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) >= 12:
+        unique_ratio = len(set(lines)) / len(lines)
+        if unique_ratio < 0.45:
+            return False
+    return True
+
+
+def format_row_for_source(row: dict[str, Any], source: StreamSource) -> str | None:
+    """Converte uma linha de qualquer dataset suportado em documento limpo pronto para tokenização."""
+    if not isinstance(row, dict):
+        return None
+
+    # Filtros de qualidade nativos dos metadados do dataset
+    if source.min_int_score is not None:
+        raw_score = row.get("int_score")
+        if raw_score is None:
+            raw_score = row.get("score")
+        if raw_score is not None:
+            try:
+                if float(raw_score) < source.min_int_score:
+                    return None
+            except (TypeError, ValueError):
+                pass
+
+    if source.min_lang_score is not None:
+        raw_ls = row.get("language_score")
+        if raw_ls is not None:
+            try:
+                if float(raw_ls) < source.min_lang_score:
+                    return None
+            except (TypeError, ValueError):
+                pass
+
+    fmt = source.formatter
+
+    if fmt == "github_code":
+        content = str(row.get(source.text_field) or row.get("content") or row.get("code") or "")
+        if len(content) > 80_000 or not is_high_quality_code(content, min_chars=40, max_avg_line=220):
+            return None
+        repo = str(row.get("repo_id") or row.get("repo_name") or "").strip()
+        fpath = str(row.get("file_path") or row.get("path") or "").strip()
+        lang = source.lang_tag or str(row.get("language") or "").strip()
+        header_parts = []
+        if repo:
+            header_parts.append(f"Repo: {repo}")
+        if fpath:
+            header_parts.append(f"File: {fpath}")
+        if lang:
+            header_parts.append(f"Lang: {lang}")
+        if header_parts:
+            return f"# {' | '.join(header_parts)}\n{content}"
+        return content
+
+    if fmt == "devops_unit":
+        unit_type = str(row.get("unit_type") or source.lang_tag or "devops").strip()
+        repo_path = str(row.get("repo_path") or "").strip()
+        files = _parse_json_maybe(row.get("files"))
+        parts: list[str] = [f"# DevOps {unit_type}" + (f" | Repo: {repo_path}" if repo_path else "")]
+        total_chars = 0
+        if isinstance(files, list):
+            for entry in files[:12]:
+                if not isinstance(entry, dict):
+                    continue
+                p = str(entry.get("path") or entry.get("name") or entry.get("file_path") or "file").strip()
+                c = str(entry.get("content") or entry.get("text") or "").strip()
+                if not c or len(c) < 15:
+                    continue
+                if total_chars + len(c) > 30_000:
+                    break
+                parts.append(f"--- {p} ---\n{c}")
+                total_chars += len(c)
+        elif isinstance(files, dict):
+            for p, c_val in list(files.items())[:12]:
+                c = str(c_val or "").strip()
+                if not c or len(c) < 15:
+                    continue
+                if total_chars + len(c) > 30_000:
+                    break
+                parts.append(f"--- {p} ---\n{c}")
+                total_chars += len(c)
+        if total_chars < 60:
+            return None
+        return "\n\n".join(parts)
+
+    if fmt == "swe_pr":
+        repo = str(row.get("repo") or row.get("instance_id") or "").strip()
+        problem = str(row.get("problem_statement") or "").strip()
+        pr_desc = str(row.get("pr_description") or "").strip()
+        patch = str(row.get("patch") or "").strip()
+        test_patch = str(row.get("test_patch") or "").strip()
+        if not patch or len(patch) < 20 or len(patch) > 30_000:
+            return None
+        sections = [f"# Software Engineering Pull Request | Repo: {repo}"]
+        if problem:
+            sections.append(f"## Issue / Problem Statement\n{problem[:6000]}")
+        if pr_desc and pr_desc != problem:
+            sections.append(f"## PR Description\n{pr_desc[:3000]}")
+        sections.append(f"## Solution Diff\n```diff\n{patch}\n```")
+        if test_patch and len(test_patch) <= 12_000:
+            sections.append(f"## Verification Test Patch\n```diff\n{test_patch}\n```")
+        return "\n\n".join(sections)
+
+    if fmt == "swe_trajectory":
+        resolved = row.get("resolved")
+        if resolved is not None and str(resolved).strip().lower() not in ("true", "1", "yes"):
+            return None
+        msgs = _parse_json_maybe(row.get("messages"))
+        if not isinstance(msgs, list) or len(msgs) < 2:
+            return None
+        inst_id = str(row.get("instance_id") or "").strip()
+        lines: list[str] = [f"# Autonomous SWE Trajectory | {inst_id}"] if inst_id else []
+        budget = 32_000
+        used = 0
+        for m in msgs:
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role") or "user").strip().lower()
+            content = str(m.get("content") or "").strip()
+            if not content or role == "system":
+                continue
+            tag = "<|assistant|>" if role == "assistant" else ("<|tool_result|>" if role == "tool" else "<|user|>")
+            chunk = f"{tag}\n{content[:6000]}"
+            if used + len(chunk) > budget:
+                break
+            lines.append(chunk)
+            used += len(chunk)
+        patch = str(row.get("patch") or "").strip()
+        if patch and len(patch) <= 10_000:
+            lines.append(f"## Final Verified Patch\n```diff\n{patch}\n```")
+        if used < 120:
+            return None
+        return "\n\n".join(lines)
+
+    if fmt == "stackexchange_md":
+        title = str(row.get("Title") or row.get("title") or "").strip()
+        body = _strip_html_to_markdown(str(row.get("Body") or row.get("body") or row.get("question") or ""))
+        if not body or len(body) < 40:
+            return None
+        answers = _parse_json_maybe(row.get("Answers") or row.get("answers"))
+        accepted_id = row.get("AcceptedAnswerId")
+        selected_answers: list[tuple[int, int, str]] = []
+        if isinstance(answers, list):
+            for ans in answers:
+                if not isinstance(ans, dict):
+                    continue
+                ans_body = _strip_html_to_markdown(str(ans.get("Body") or ans.get("body") or ans.get("text") or ""))
+                if len(ans_body) < 30:
+                    continue
+                is_acc = 1 if (accepted_id is not None and str(ans.get("Id")) == str(accepted_id)) else 0
+                try:
+                    score = int(ans.get("Score") or 0)
+                except (TypeError, ValueError):
+                    score = 0
+                selected_answers.append((is_acc, score, ans_body))
+        if not selected_answers:
+            return None
+        selected_answers.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        site = source.config or "stackexchange"
+        parts = [f"# Engineering Q&A ({site})"]
+        if title:
+            parts.append(f"## Question: {title}\n{body[:6000]}")
+        else:
+            parts.append(f"## Question\n{body[:6000]}")
+        for idx, (is_acc, score, ans_body) in enumerate(selected_answers[:2]):
+            label = "Accepted Answer" if is_acc else f"Top Answer (score={score})"
+            parts.append(f"## {label}\n{ans_body[:8000]}")
+            if idx == 0 and len(ans_body) > 4000:
+                break
+        return "\n\n".join(parts)
+
+    if fmt == "text_to_sql":
+        sql_prompt = str(row.get("sql_prompt") or "").strip()
+        sql_ctx = str(row.get("sql_context") or "").strip()
+        sql_query = str(row.get("sql") or "").strip()
+        if not sql_prompt or not sql_query:
+            return None
+        domain = str(row.get("domain") or "database").strip()
+        complexity = str(row.get("sql_complexity") or "").strip()
+        explanation = str(row.get("sql_explanation") or "").strip()
+        parts = [f"# SQL Engineering | Domain: {domain}" + (f" | Complexity: {complexity}" if complexity else "")]
+        if sql_ctx:
+            parts.append(f"## Schema\n```sql\n{sql_ctx}\n```")
+        parts.append(f"## Task\n{sql_prompt}")
+        parts.append(f"## SQL Solution\n```sql\n{sql_query}\n```")
+        if explanation:
+            parts.append(f"## Explanation\n{explanation}")
+        return "\n\n".join(parts)
+
+    if fmt == "codeforces_cot":
+        prompt = str(row.get("prompt") or row.get("description") or "").strip()
+        gen = str(row.get("generation") or "").strip()
+        if not gen:
+            msgs = _parse_json_maybe(row.get("messages"))
+            if isinstance(msgs, list) and len(msgs) >= 2:
+                prompt = str(msgs[0].get("content") or prompt).strip()
+                gen = str(msgs[-1].get("content") or "").strip()
+        if not prompt or not gen:
+            return None
+        gen = _THINK_OPEN_RE.sub("<|thought|>", gen)
+        gen = _THINK_CLOSE_RE.sub("<|/thought|>", gen)
+        editorial = str(row.get("editorial") or "").strip()
+        out = f"# Competitive Programming Problem\n{prompt[:6000]}\n\n## Reasoning & Solution\n{gen[:14000]}"
+        if editorial:
+            out += f"\n\n## Editorial Notes\n{editorial[:4000]}"
+        return out
+
+    if fmt == "opc_sft":
+        inst = str(row.get("instruction") or row.get("prompt") or "").strip()
+        ans = str(row.get("output") or row.get("code") or "").strip()
+        if not inst or not ans or len(ans) < 20:
+            return None
+        return f"# Engineering Task\n{inst[:6000]}\n\n## Solution\n{ans[:14000]}"
+
+    # Default: plain_text (fineweb-edu, cosmopedia-v2, finemath, open-web-math, fineweb-2, opc-fineweb-code, opc-annealing)
+    text = str(row.get(source.text_field) or row.get("text") or row.get("content") or "").strip()
+    if not text:
+        return None
+    if source.is_code:
+        if len(text) > 80_000 or not is_high_quality_code(text, min_chars=40, max_avg_line=220):
+            return None
+        return text
+    if not is_clean_prose_text(text):
+        return None
+    return text
+
+
+class BoundedHashDedup:
+    """Deduplicador cross-chunk em System RAM com memória estritamente limitada."""
+
+    def __init__(self, max_items: int = 4_000_000) -> None:
+        self.max_items = max(1, int(max_items))
+        self._seen: set[bytes] = set()
+        self._order: deque[bytes] = deque()
+
+    def is_duplicate(self, text: str) -> bool:
+        norm = " ".join(text[:4000].split()).encode("utf-8", errors="ignore")
+        digest = hashlib.blake2b(norm, digest_size=8).digest()
+        if digest in self._seen:
+            return True
+        if len(self._seen) >= self.max_items:
+            oldest = self._order.popleft()
+            self._seen.discard(oldest)
+        self._seen.add(digest)
+        self._order.append(digest)
+        return False
+
+    def __len__(self) -> int:
+        return len(self._seen)
+
+
+def default_hf_stream_factory(source: StreamSource, saved_state: dict[str, Any] | None = None) -> tuple[Any, Iterator[dict[str, Any]]]:
+    """Abre um dataset Parquet do Hugging Face em streaming com retomada O(1) quando suportado."""
+    from datasets import load_dataset
+
+    kwargs: dict[str, Any] = {"split": source.split, "streaming": True}
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if token:
+        kwargs["token"] = token
+
+    if source.config is not None:
+        ds = load_dataset(source.repo_id, source.config, **kwargs)
+    else:
+        ds = load_dataset(source.repo_id, **kwargs)
+
+    if saved_state:
+        hf_sd = saved_state.get("hf_state_dict")
+        docs_consumed = int(saved_state.get("docs_consumed", 0))
+        restored = False
+        if hf_sd and hasattr(ds, "load_state_dict"):
+            try:
+                ds.load_state_dict(hf_sd)
+                restored = True
+            except Exception:
+                restored = False
+        if not restored and docs_consumed > 0 and hasattr(ds, "skip"):
+            ds = ds.skip(docs_consumed)
+
+    return ds, iter(ds)
+
+
+@dataclass
+class ChunkBuildStats:
+    chunk_index: int
+    bin_path: Path
+    total_tokens: int
+    docs_accepted: int
+    docs_filtered: int
+    docs_duplicate: int
+    docs_contaminated: int
+    active_sources: list[str] = field(default_factory=list)
+    tokens_by_pillar: dict[str, int] = field(default_factory=dict)
+    tokens_by_source: dict[str, int] = field(default_factory=dict)
+    elapsed_sec: float = 0.0
+    stream_state: dict[str, Any] = field(default_factory=dict)
+
+
+class PolyglotEngineeringStreamMixer:
+    """Misturador poliglota com rotação anti-rate-limit, descontaminação e cursores O(1)."""
+
+    def __init__(
+        self,
+        sources: list[StreamSource],
+        *,
+        max_open_streams: int = 18,
+        seed: int = 42,
+        extra_forbidden_names: set[str] | None = None,
+        dedup_max_items: int = 4_000_000,
+        stream_factory: Callable[[StreamSource, dict[str, Any] | None], tuple[Any, Iterator[dict[str, Any]]]] | None = None,
+        max_retries_per_source: int = 2,
+    ) -> None:
+        if not sources:
+            raise ValueError("Lista de fontes não pode ser vazia.")
+        self.sources = list(sources)
+        self.sources_by_name = {s.name: s for s in self.sources}
+        self.max_open_streams = max(1, int(max_open_streams))
+        self.seed = int(seed)
+        self.extra_forbidden = set(extra_forbidden_names or ())
+        self.dedup = BoundedHashDedup(max_items=dedup_max_items)
+        self.stream_factory = stream_factory or default_hf_stream_factory
+        self.max_retries_per_source = max(1, int(max_retries_per_source))
+
+        # Estado persistente por sub-fonte (sobrevive entre chunks e reinícios)
+        self.source_states: dict[str, dict[str, Any]] = {
+            s.name: {"docs_consumed": 0, "tokens_produced": 0, "hf_state_dict": None, "epochs": 0}
+            for s in self.sources
+        }
+        self.chunk_index: int = 0
+        self.total_tokens_built: int = 0
+        self.tokens_by_pillar_total: dict[str, int] = {}
+
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "version": 1,
+            "seed": self.seed,
+            "chunk_index": self.chunk_index,
+            "total_tokens_built": self.total_tokens_built,
+            "tokens_by_pillar_total": dict(self.tokens_by_pillar_total),
+            "source_states": {
+                name: {
+                    "docs_consumed": int(st.get("docs_consumed", 0)),
+                    "tokens_produced": int(st.get("tokens_produced", 0)),
+                    "epochs": int(st.get("epochs", 0)),
+                    "hf_state_dict": copy.deepcopy(st.get("hf_state_dict")),
+                }
+                for name, st in self.source_states.items()
+            },
+        }
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        if not isinstance(state, dict):
+            return
+        self.chunk_index = int(state.get("chunk_index", 0))
+        self.total_tokens_built = int(state.get("total_tokens_built", 0))
+        self.tokens_by_pillar_total = {
+            str(k): int(v) for k, v in (state.get("tokens_by_pillar_total") or {}).items()
+        }
+        saved_sources = state.get("source_states") or {}
+        for name, st in saved_sources.items():
+            if name in self.source_states and isinstance(st, dict):
+                self.source_states[name] = {
+                    "docs_consumed": int(st.get("docs_consumed", 0)),
+                    "tokens_produced": int(st.get("tokens_produced", 0)),
+                    "epochs": int(st.get("epochs", 0)),
+                    "hf_state_dict": copy.deepcopy(st.get("hf_state_dict")),
+                }
+
+    def select_active_sources_for_chunk(self, chunk_idx: int) -> list[tuple[StreamSource, float]]:
+        """Seleciona até `max_open_streams` fontes mantendo a proporção exata de cada família/pilar.
+
+        Em famílias com mais linguagens/fontes do que slots disponíveis, prioriza as fontes
+        com menor razão `tokens_produced / weight` (balanceamento por déficit) para que todas
+        as 50+ fontes sejam cobertas com peso exato ao longo de chunks consecutivos.
+        """
+        if len(self.sources) <= self.max_open_streams:
+            return [(s, s.weight) for s in self.sources]
+
+        families: dict[str, list[StreamSource]] = {}
+        for s in self.sources:
+            families.setdefault(s.family, []).append(s)
+
+        family_weights = {fam: sum(s.weight for s in items) for fam, items in families.items()}
+        # Aloca 1 slot base para cada família (respeitando max_open_streams)
+        sorted_fams = sorted(families.keys(), key=lambda f: family_weights[f], reverse=True)
+        slots: dict[str, int] = {}
+        remaining = self.max_open_streams
+
+        if remaining >= len(sorted_fams):
+            for fam in sorted_fams:
+                slots[fam] = 1
+                remaining -= 1
+            # Distribui slots extras para famílias com múltiplas fontes e maior peso
+            while remaining > 0:
+                candidates = [f for f in sorted_fams if slots[f] < len(families[f])]
+                if not candidates:
+                    break
+                best_fam = max(candidates, key=lambda f: family_weights[f] / slots[f])
+                slots[best_fam] += 1
+                remaining -= 1
+        else:
+            # Caso extremo de max_open_streams < número de famílias: rotaciona famílias
+            offset = chunk_idx % len(sorted_fams)
+            ordered = sorted_fams[offset:] + sorted_fams[:offset]
+            for fam in ordered[:remaining]:
+                slots[fam] = 1
+
+        selected: list[tuple[StreamSource, float]] = []
+        for fam, k in slots.items():
+            items = families[fam]
+            fam_w = family_weights[fam]
+            if len(items) <= k:
+                for s in items:
+                    selected.append((s, s.weight))
+                continue
+
+            # Ordena pelo déficit relativo (tokens_produced / weight), com rotação determinística no desempate
+            def _deficit_key(pair: tuple[int, StreamSource]) -> tuple[float, int]:
+                idx, src = pair
+                produced = float(self.source_states[src.name].get("tokens_produced", 0))
+                ratio = produced / max(1e-6, src.weight)
+                rotated_tie = (idx - chunk_idx) % len(items)
+                return (ratio, rotated_tie)
+
+            ranked = [src for _, src in sorted(enumerate(items), key=_deficit_key)]
+            chosen = ranked[:k]
+            chosen_w_sum = sum(s.weight for s in chosen)
+            for s in chosen:
+                # Herda o peso inteiro da família proporcionalmente
+                effective_w = fam_w * (s.weight / max(1e-9, chosen_w_sum))
+                selected.append((s, effective_w))
+
+        return selected
+
+    def build_chunk(
+        self,
+        tokenizer: CodeTokenizer,
+        out_bin: str | Path,
+        *,
+        target_tokens: int = 25_000_000,
+        flush_every_tokens: int = 500_000,
+    ) -> ChunkBuildStats:
+        """Consome os streams ativos e grava um arquivo `.bin` memmap de `target_tokens` tokens."""
+        t0 = time.monotonic()
+        chunk_idx = self.chunk_index
+        rng = random.Random(self.seed + chunk_idx * 100_003)
+        active_pairs = self.select_active_sources_for_chunk(chunk_idx)
+
+        dtype = np.uint16 if tokenizer.vocab_size < 65535 else np.uint32
+        eos = tokenizer.eos_token_id
+        out_path = Path(out_bin)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+
+        # Abre conexões somente das fontes selecionadas neste chunk
+        open_datasets: dict[str, Any] = {}
+        open_iters: dict[str, Iterator[dict[str, Any]]] = {}
+        weights_map: dict[str, float] = {}
+        failures: dict[str, int] = {}
+
+        for src, eff_w in active_pairs:
+            try:
+                ds_obj, it = self.stream_factory(src, self.source_states[src.name])
+                open_datasets[src.name] = ds_obj
+                open_iters[src.name] = it
+                weights_map[src.name] = eff_w
+                failures[src.name] = 0
+            except Exception as exc:
+                print(f"[Stream] Aviso: falha ao abrir '{src.name}' ({src.repo_id}:{src.config}): {exc}", flush=True)
+
+        if not open_iters:
+            raise RuntimeError("Nenhuma fonte de streaming pôde ser aberta para construir o chunk.")
+
+        buffer: list[int] = []
+        total_tokens = 0
+        docs_accepted = 0
+        docs_filtered = 0
+        docs_duplicate = 0
+        docs_contaminated = 0
+        tokens_by_pillar: dict[str, int] = {}
+        tokens_by_source: dict[str, int] = {}
+        max_empty_pulls = max(5_000, len(open_iters) * 500)
+        empty_pulls = 0
+
+        try:
+            with tmp_path.open("wb") as f:
+                while total_tokens < target_tokens and open_iters:
+                    names = list(open_iters.keys())
+                    w_list = [weights_map[n] for n in names]
+                    chosen_name = rng.choices(names, weights=w_list, k=1)[0]
+                    src = self.sources_by_name[chosen_name]
+
+                    try:
+                        row = next(open_iters[chosen_name])
+                        self.source_states[chosen_name]["docs_consumed"] += 1
+                        failures[chosen_name] = 0
+                    except StopIteration:
+                        # Stream chegou ao fim -> reinicia com época +1 (ex.: datasets menores de PR/SQL)
+                        self.source_states[chosen_name]["docs_consumed"] = 0
+                        self.source_states[chosen_name]["hf_state_dict"] = None
+                        self.source_states[chosen_name]["epochs"] += 1
+                        try:
+                            ds_obj, it = self.stream_factory(src, self.source_states[chosen_name])
+                            open_datasets[chosen_name] = ds_obj
+                            open_iters[chosen_name] = it
+                        except Exception as exc:
+                            print(f"[Stream] Encerrando '{chosen_name}' após fim de época: {exc}", flush=True)
+                            open_iters.pop(chosen_name, None)
+                            open_datasets.pop(chosen_name, None)
+                        continue
+                    except Exception as exc:
+                        failures[chosen_name] += 1
+                        if failures[chosen_name] > self.max_retries_per_source:
+                            print(f"[Stream] Removendo '{chosen_name}' deste chunk após falhas consecutivas: {exc}", flush=True)
+                            open_iters.pop(chosen_name, None)
+                            open_datasets.pop(chosen_name, None)
+                        else:
+                            time.sleep(min(2.0 * failures[chosen_name], 5.0))
+                            try:
+                                ds_obj, it = self.stream_factory(src, self.source_states[chosen_name])
+                                open_datasets[chosen_name] = ds_obj
+                                open_iters[chosen_name] = it
+                            except Exception:
+                                open_iters.pop(chosen_name, None)
+                                open_datasets.pop(chosen_name, None)
+                        continue
+
+                    text = format_row_for_source(row, src)
+                    if not text:
+                        docs_filtered += 1
+                        empty_pulls += 1
+                        if empty_pulls > max_empty_pulls and docs_accepted == 0:
+                            break
+                        continue
+
+                    if is_contaminated(text, extra_forbidden=self.extra_forbidden):
+                        docs_contaminated += 1
+                        continue
+
+                    if self.dedup.is_duplicate(text):
+                        docs_duplicate += 1
+                        continue
+
+                    if src.apply_fim:
+                        text = apply_fim_transform(text, rng, fim_rate=src.fim_rate)
+
+                    ids = tokenizer.encode(text, allow_special=True)
+                    if not ids:
+                        docs_filtered += 1
+                        continue
+                    ids.append(eos)
+
+                    n_tok = len(ids)
+                    buffer.extend(ids)
+                    total_tokens += n_tok
+                    docs_accepted += 1
+                    empty_pulls = 0
+
+                    tokens_by_pillar[src.pillar] = tokens_by_pillar.get(src.pillar, 0) + n_tok
+                    tokens_by_source[chosen_name] = tokens_by_source.get(chosen_name, 0) + n_tok
+                    self.source_states[chosen_name]["tokens_produced"] += n_tok
+                    self.tokens_by_pillar_total[src.pillar] = self.tokens_by_pillar_total.get(src.pillar, 0) + n_tok
+
+                    if len(buffer) >= flush_every_tokens:
+                        np.array(buffer, dtype=dtype).tofile(f)
+                        buffer.clear()
+
+                if buffer:
+                    np.array(buffer, dtype=dtype).tofile(f)
+                    buffer.clear()
+        finally:
+            # Captura o state_dict nativo O(1) de cada IterableDataset antes de liberar conexões
+            for name, ds_obj in open_datasets.items():
+                if hasattr(ds_obj, "state_dict"):
+                    try:
+                        sd = ds_obj.state_dict()
+                        # Garante serialização limpa em JSON
+                        json.dumps(sd)
+                        self.source_states[name]["hf_state_dict"] = sd
+                    except Exception:
+                        pass
+            open_iters.clear()
+            open_datasets.clear()
+
+        if total_tokens == 0:
+            tmp_path.unlink(missing_ok=True)
+            raise RuntimeError("Nenhum token válido foi produzido neste chunk.")
+
+        os.replace(tmp_path, out_path)
+        self.chunk_index += 1
+        self.total_tokens_built += total_tokens
+
+        return ChunkBuildStats(
+            chunk_index=chunk_idx,
+            bin_path=out_path,
+            total_tokens=total_tokens,
+            docs_accepted=docs_accepted,
+            docs_filtered=docs_filtered,
+            docs_duplicate=docs_duplicate,
+            docs_contaminated=docs_contaminated,
+            active_sources=sorted(tokens_by_source.keys()),
+            tokens_by_pillar=tokens_by_pillar,
+            tokens_by_source=tokens_by_source,
+            elapsed_sec=time.monotonic() - t0,
+            stream_state=self.export_state(),
+        )
+
+
+def pick_fast_chunk_dir(preferred_dir: str | Path | None = None, min_shm_free_gb: float = 2.0) -> Path:
+    """Escolhe `/dev/shm` (System RAM-disk) se houver folga suficiente; senão `/tmp`."""
+    if preferred_dir is not None:
+        p = Path(preferred_dir)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    shm = Path("/dev/shm")
+    if shm.exists() and os.access(shm, os.W_OK):
+        try:
+            free_gb = shutil.disk_usage(shm).free / (1024**3)
+            if free_gb >= min_shm_free_gb:
+                d = shm / "lloavece_stream"
+                d.mkdir(parents=True, exist_ok=True)
+                return d
+        except OSError:
+            pass
+
+    d = Path(tempfile.gettempdir()) / "lloavece_stream"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+class AsyncChunkPrefetcher:
+    """Double-buffering assíncrono em System RAM: constrói chunk N+1 enquanto GPU/TPU treina chunk N."""
+
+    def __init__(
+        self,
+        mixer: PolyglotEngineeringStreamMixer,
+        tokenizer: CodeTokenizer,
+        chunk_dir: Path,
+        *,
+        chunk_tokens_fn: Callable[[int], int],
+        max_chunks: int | None = None,
+        prefetch_ahead: int = 1,
+    ) -> None:
+        self.mixer = mixer
+        self.tokenizer = tokenizer
+        self.chunk_dir = Path(chunk_dir)
+        self.chunk_dir.mkdir(parents=True, exist_ok=True)
+        self.chunk_tokens_fn = chunk_tokens_fn
+        self.max_chunks = max_chunks
+        self._queue: queue.Queue[ChunkBuildStats | BaseException | None] = queue.Queue(maxsize=max(1, prefetch_ahead))
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="lloavece-chunk-prefetcher", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        produced = 0
+        try:
+            while not self._stop.is_set():
+                if self.max_chunks is not None and produced >= self.max_chunks:
+                    break
+                c_idx = self.mixer.chunk_index
+                target_toks = int(self.chunk_tokens_fn(c_idx))
+                if target_toks <= 0:
+                    break
+                bin_path = self.chunk_dir / f"chunk_{c_idx:06d}.bin"
+                stats = self.mixer.build_chunk(self.tokenizer, bin_path, target_tokens=target_toks)
+                produced += 1
+                while not self._stop.is_set():
+                    try:
+                        self._queue.put(stats, timeout=0.5)
+                        break
+                    except queue.Full:
+                        continue
+                if self._stop.is_set():
+                    bin_path.unlink(missing_ok=True)
+                    break
+        except BaseException as exc:
+            try:
+                self._queue.put(exc, timeout=2.0)
+            except queue.Full:
+                pass
+        finally:
+            try:
+                self._queue.put(None, timeout=2.0)
+            except queue.Full:
+                pass
+
+    def next_chunk(self) -> ChunkBuildStats | None:
+        item = self._queue.get()
+        if item is None:
+            return None
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def close(self) -> None:
+        self._stop.set()
+        while True:
+            try:
+                item = self._queue.get_nowait()
+                if isinstance(item, ChunkBuildStats):
+                    item.bin_path.unlink(missing_ok=True)
+            except queue.Empty:
+                break
+        if self._thread.is_alive():
+            self._thread.join(timeout=5.0)
