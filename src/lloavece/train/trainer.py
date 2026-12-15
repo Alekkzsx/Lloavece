@@ -316,7 +316,7 @@ def _load_best_resume_checkpoint(
     # Testa o step_XXXXXX.pt mais recente (e só cai para anteriores se estiver corrompido)
     for _, cand in step_files:
         try:
-            ckpt = torch.load(cand, map_location=device, weights_only=False)
+            ckpt = torch.load(cand, map_location="cpu", weights_only=False)
             best_ckpt = ckpt
             best_path = cand
             best_step = int(ckpt.get("step", 0))
@@ -332,7 +332,7 @@ def _load_best_resume_checkpoint(
     for extra_path in candidates_extra:
         if extra_path.exists() and extra_path != best_path and extra_path.stat().st_size > 0:
             try:
-                latest_ckpt = torch.load(extra_path, map_location=device, weights_only=False)
+                latest_ckpt = torch.load(extra_path, map_location="cpu", weights_only=False)
                 latest_step = int(latest_ckpt.get("step", 0))
                 if latest_step > best_step:
                     best_ckpt = latest_ckpt
@@ -364,8 +364,9 @@ def train_model(
         model.gradient_checkpointing = True
 
     if init_weights_from is not None and Path(init_weights_from).exists():
-        init_ckpt = torch.load(init_weights_from, map_location=device, weights_only=False)
+        init_ckpt = torch.load(init_weights_from, map_location="cpu", weights_only=False)
         model.load_state_dict(init_ckpt["model_state"])
+        del init_ckpt
 
     # Congelamento seletivo: preserva base original intacta (Block Expansion ou MoE Router/Experts Warmup)
     if train_cfg.freeze_non_moe:
@@ -430,6 +431,9 @@ def train_model(
                 optimizer.load_state_dict(ckpt["optimizer_state"])
             start_step = int(ckpt.get("step", 0))
             print(f"[Lloavece] Retomando de {loaded_path.name} (step={start_step})", flush=True)
+            del ckpt, loaded
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
     target_max_steps = (
         start_step + int(train_cfg.extra_steps)
@@ -458,6 +462,7 @@ def train_model(
         pin_memory=device.type == "cuda",
         persistent_workers=train_cfg.num_workers > 0,
         prefetch_factor=4 if train_cfg.num_workers > 0 else None,
+        multiprocessing_context="spawn" if train_cfg.num_workers > 0 else None,
     )
     if len(loader) == 0:
         raise ValueError("Dataset vazio para treinamento.")

@@ -509,7 +509,8 @@ def main() -> None:
                         log_every=max(1, min(20, chunk_steps)),
                         lr_schedule="constant_warmup",
                         gradient_checkpointing=c_gckpt,
-                        num_workers=profile.num_workers,
+                        # BinaryTokenDataset já está em /dev/shm (RAM): num_workers=0 evita deadlock de fork() com threads
+                        num_workers=0,
                         use_compile=args.compile,
                         async_checkpoint=(not args.no_async_ckpt),
                         keep_optimizer_in_final=True,
