@@ -93,8 +93,11 @@ def test_default_polyglot_catalog_balance_and_diversity() -> None:
     assert abs(by_pillar["ptbr"] - 12.0) < 1e-6
     assert abs(by_pillar["world_languages"] - 15.0) < 1e-6
 
-    # Verifica que Python não domina o catálogo e linguagens diversas estão presentes
-    names = {s.name for s in sources}
+    # Verifica que não há nomes duplicados, nsfw foi excluído e todas as novas fontes de escala trilhão existem
+    names = [s.name for s in sources]
+    assert len(names) == len(set(names)), "Nomes de StreamSource duplicados no catálogo!"
+    assert not any(s.config == "nsfw" for s in sources), "Config 'nsfw' nunca deve estar no catálogo!"
+    name_set = set(names)
     py_src = next(s for s in sources if s.name == "gh25_python")
     assert py_src.weight <= 2.0
     for req in (
@@ -102,6 +105,8 @@ def test_default_polyglot_catalog_balance_and_diversity() -> None:
         "gh25_cpp",
         "gh25_go",
         "gh25_zig",
+        "gh25_vhdl",
+        "gh25_nim",
         "gh25_typescript",
         "gh25_java",
         "gh25_kotlin",
@@ -109,15 +114,50 @@ def test_default_polyglot_catalog_balance_and_diversity() -> None:
         "gh25_haskell",
         "gh25_elixir",
         "gh25_verilog",
+        "ud3_rust",
+        "ud3_cpp",
+        "ud3_go",
+        "nemotron_code_v1",
         "devops_terraform",
         "devops_helm",
+        "devops_dockerfile",
         "swe_rebench_prs",
+        "stack_v2_prs",
         "swe_smith_traj",
+        "swe_leaderboard_multi",
+        "sc2_docs",
+        "sc2_issues",
+        "sc2_ir_rust",
+        "nvidia_opencode_instruct",
+        "nvidia_opencode_reasoning_0",
+        "prime_synthetic_1",
         "se_crypto",
         "se_reveng",
         "se_dba",
+        "se_pt_so",
         "gretel_sql",
+        "megamath_web_pro",
+        "finemath_3plus",
+        "infiwebmath_3plus",
+        "pp2_algebraic",
+        "pp2_arxiv",
+        "arxiv_complete_tex",
+        "nvidia_openmath_cot",
+        "nvidia_openmath_instruct2",
+        "opc_fineweb_math",
+        "finepdfs_edu_en",
+        "finepdfs_en",
+        "dclm_dedup_en",
         "fw2_por_Latn",
+        "gigaverbo_v2_high",
+        "gigaverbo_v2_med",
+        "gigaverbo_v2_low",
+        "gigaverbo_v2_synth",
+        "gigaverbo_v1",
+        "finepdfs_edu_pt",
+        "finepdfs_pt",
+        "brwac_pt",
+        "wiki_pt",
         "fw2_spa_Latn",
         "fw2_fra_Latn",
         "fw2_deu_Latn",
@@ -127,8 +167,12 @@ def test_default_polyglot_catalog_balance_and_diversity() -> None:
         "fw2_rus_Cyrl",
         "fw2_arb_Arab",
         "fw2_kor_Hang",
+        "finepdfs_edu_es",
+        "finepdfs_edu_zh",
+        "finepdfs_edu_ja",
+        "finepdfs_edu_ko",
     ):
-        assert req in names
+        assert req in name_set, f"Fonte esperada ausente: {req}"
 
     # Presets alternativos
     swe_ext = build_default_polyglot_sources("swe_extreme")
@@ -240,6 +284,86 @@ def test_all_engineering_formatters() -> None:
     assert format_row_for_source({"text": sample_ko, "language_score": 0.40}, s_fw2) is None
     assert format_row_for_source({"text": sample_ko, "language_score": 0.92}, s_fw2) is not None
 
+    # 9. nemotron_code (Nemotron-Code / UltraData-Stack-v3)
+    s_nemo = StreamSource("nemotron_code_v1", "repo", "default", formatter="nemotron_code", text_field="content", is_code=True)
+    out_nemo = format_row_for_source(
+        {
+            "repo": "org/engine",
+            "rel_path": "src/Core/Scheduler.cs",
+            "content": "public sealed class Scheduler {\n    public int Run(int jobs) => jobs * 2;\n}\n",
+        },
+        s_nemo,
+    )
+    assert out_nemo is not None and "# Repo: org/engine | File: src/Core/Scheduler.cs" in out_nemo
+
+    # 10. stack_pr_render (18M GitHub PRs)
+    s_spr = StreamSource("stack_v2_prs", "repo", "default", formatter="stack_pr_render", is_code=True)
+    out_spr = format_row_for_source(
+        {
+            "pull_request.guid": "0xProject/protocol/pull/247",
+            "render": "<pr>Title: fix race condition in swap router\nDiff: added mutex lock around state update in packages/router.ts and unit tests.</pr>",
+        },
+        s_spr,
+    )
+    assert out_spr is not None and "0xProject/protocol/pull/247" in out_spr
+
+    # 11. swe_trajectory com schema `trajectory` + `model_patch` (SWE-rebench-leaderboard)
+    out_lb = format_row_for_source(
+        {
+            "instance_id": "Gentleman-Programming__gentle-ai-595",
+            "programming_language": "go",
+            "resolved": True,
+            "trajectory": [
+                {"role": "user", "content": "Fix nil pointer dereference in cmd/sync.go when config path is omitted on Linux."},
+                {"role": "assistant", "content": "Inspecting cmd/sync.go and adding a nil guard plus regression test in cmd/sync_test.go."},
+            ],
+            "model_patch": "diff --git a/cmd/sync.go b/cmd/sync.go\n+if cfg == nil { return nil }",
+        },
+        s_traj,
+    )
+    assert out_lb is not None and "| go" in out_lb and "## Final Verified Patch" in out_lb
+
+    # 12. math_cot (OpenMathReasoning / OpenMathInstruct-2)
+    s_mcot = StreamSource("nvidia_openmath_cot", "repo", "default", formatter="math_cot")
+    out_mcot = format_row_for_source(
+        {
+            "problem": "Prove that there are infinitely many prime numbers.",
+            "generated_solution": "<think>Assume finitely many primes p1..pn and consider N = p1*...*pn + 1.</think>\nTherefore infinitely many primes exist.",
+        },
+        s_mcot,
+    )
+    assert out_mcot is not None and "<|thought|>" in out_mcot and "<|/thought|>" in out_mcot
+
+    # 13. synthetic_code_cot (OpenCodeInstruct / OpenCodeReasoning / SYNTHETIC-1)
+    s_scc = StreamSource("nvidia_opencode_instruct", "repo", "train", formatter="synthetic_code_cot", is_code=True)
+    assert (
+        format_row_for_source(
+            {"input": "Sort list", "output": "def f(x): return sorted(x) # " + "a" * 30, "average_test_score": 0.5},
+            s_scc,
+        )
+        is None
+    )
+    out_scc = format_row_for_source(
+        {
+            "prompt": "Implement lock-free ring buffer in C++20.",
+            "llm_response": "<think>Use std::atomic head/tail with acquire-release memory ordering.</think>\n```cpp\nstruct Ring {};\n```",
+            "average_test_score": 1.0,
+        },
+        s_scc,
+    )
+    assert out_scc is not None and "<|thought|>" in out_scc and "std::atomic" in out_scc
+
+    # 14. wiki_article (Wikipedia PT)
+    s_wiki = StreamSource("wiki_pt", "wikimedia/wikipedia", "20231101.pt", formatter="wiki_article", lang_tag="pt")
+    out_wiki = format_row_for_source(
+        {
+            "title": "Computação distribuída",
+            "text": "A computação distribuída estuda sistemas compostos por múltiplos nós independentes que se comunicam por rede para atingir um objetivo comum com tolerância a falhas. " * 2,
+        },
+        s_wiki,
+    )
+    assert out_wiki is not None and out_wiki.startswith("# Computação distribuída\n\n")
+
 
 def test_multilingual_unicode_filter_and_byte_bpe_roundtrip() -> None:
     tok = _make_tiny_tokenizer()
@@ -269,7 +393,7 @@ def test_rotation_respects_max_open_streams_and_covers_all_families() -> None:
 
     seen_sources: set[str] = set()
     all_families = {s.family for s in sources}
-    for c_idx in range(25):
+    for c_idx in range(45):
         active = mixer.select_active_sources_for_chunk(c_idx)
         assert len(active) <= 18
         active_fams = {s.family for s, _ in active}
@@ -280,8 +404,63 @@ def test_rotation_respects_max_open_streams_and_covers_all_families() -> None:
             seen_sources.add(s.name)
             mixer.source_states[s.name]["tokens_produced"] += int(w * 1000)
 
-    # Após rotação por déficit, todas as 60+ sub-fontes são visitadas
+    # Após rotação por déficit, todas as 120+ sub-fontes são visitadas
     assert len(seen_sources) == len(sources)
+
+
+def test_hot_upgrade_preserves_old_cursors_and_smooths_new_sources() -> None:
+    """Simula migração de um stream_state.json v1 em andamento no Colab para o catálogo v2 expandido."""
+    sources_v2 = build_default_polyglot_sources("balanced")
+
+    # Estado v1 simulado após 10 chunks (~250M tokens) contendo apenas um subconjunto legado de fontes
+    legacy_state: dict[str, Any] = {
+        "version": 1,
+        "seed": 42,
+        "chunk_index": 10,
+        "total_tokens_built": 250_000_000,
+        "tokens_by_pillar_total": {"ptbr": 30_000_000, "math_logic": 40_000_000},
+        "source_states": {
+            "gh25_rust": {"docs_consumed": 4200, "tokens_produced": 12_000_000, "epochs": 0, "hf_state_dict": {"shard_idx": 3, "ex_idx": 88}},
+            "finemath_4plus": {"docs_consumed": 18000, "tokens_produced": 28_000_000, "epochs": 0, "hf_state_dict": {"shard_idx": 2, "ex_idx": 512}},
+            "fw2_por_Latn": {"docs_consumed": 25000, "tokens_produced": 30_000_000, "epochs": 0, "hf_state_dict": {"shard_idx": 5, "ex_idx": 99}},
+        },
+    }
+
+    mixer = PolyglotEngineeringStreamMixer(sources_v2, max_open_streams=18, seed=42)
+    mixer.restore_state(legacy_state)
+
+    # 1. Cursores antigos preservados bit-a-bit (sem perder nada do treino atual!)
+    assert mixer.chunk_index == 10
+    assert mixer.total_tokens_built == 250_000_000
+    assert mixer.source_states["gh25_rust"]["docs_consumed"] == 4200
+    assert mixer.source_states["gh25_rust"]["tokens_produced"] == 12_000_000
+    assert mixer.source_states["gh25_rust"]["hf_state_dict"] == {"shard_idx": 3, "ex_idx": 88}
+    assert mixer.source_states["gh25_rust"]["scheduling_baseline_tokens"] == 0
+    assert mixer.source_states["fw2_por_Latn"]["hf_state_dict"] == {"shard_idx": 5, "ex_idx": 99}
+
+    # 2. Fontes novas recebem scheduling_baseline_tokens > 0 proporcional ao peso da família (tokens_produced continua 0!)
+    for new_name in ("nemotron_code_v1", "megamath_web_pro", "gigaverbo_v2_high", "stack_v2_prs", "finepdfs_edu_pt"):
+        st = mixer.source_states[new_name]
+        assert st["tokens_produced"] == 0
+        assert st["docs_consumed"] == 0
+        assert st["scheduling_baseline_tokens"] > 0
+
+    # 3. Razão efetiva de `gigaverbo_v2_high` iguala a da irmã `fw2_por_Latn` (zero monopólio no próximo chunk!)
+    pt_old = mixer.sources_by_name["fw2_por_Latn"]
+    pt_new = mixer.sources_by_name["gigaverbo_v2_high"]
+    ratio_old = mixer.source_states["fw2_por_Latn"]["tokens_produced"] / pt_old.weight
+    ratio_new = mixer.source_states["gigaverbo_v2_high"]["scheduling_baseline_tokens"] / pt_new.weight
+    assert ratio_new == pytest.approx(ratio_old, rel=1e-4)
+
+    # 4. Re-exportar e restaurar novamente é idempotente (não soma baseline duas vezes)
+    exported = mixer.export_state()
+    assert exported["version"] == 2
+    mixer_reloaded = PolyglotEngineeringStreamMixer(sources_v2, max_open_streams=18, seed=42)
+    mixer_reloaded.restore_state(exported)
+    assert (
+        mixer_reloaded.source_states["gigaverbo_v2_high"]["scheduling_baseline_tokens"]
+        == mixer.source_states["gigaverbo_v2_high"]["scheduling_baseline_tokens"]
+    )
 
 
 def test_decontamination_dedup_and_o1_cursor_resume(tmp_path: Path) -> None:

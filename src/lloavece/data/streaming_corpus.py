@@ -83,118 +83,208 @@ def build_default_polyglot_sources(preset: str = "balanced") -> list[StreamSourc
     - `multilingual_heavy`: reforça PT-BR + 9 Idiomas Globais + Conhecimento Geral (52% total).
     """
     gh = "hasankursun/github-code-2025-language-split"
+    ud3 = "openbmb/UltraData-Stack-v3-L2"
     devops_repo = "Helmcode/stack-v3-devops"
+    sc2_extras = "bigcode/starcoder2data-extras"
     se_repo = "HuggingFaceTB/stackexchange_2025_md"
     fw2 = "HuggingFaceFW/fineweb-2"
+    fpdf_edu = "HuggingFaceFW/finepdfs-edu"
+    fpdf_all = "HuggingFaceFW/finepdfs"
+    gv2 = "Polygl0t/gigaverbo-v2"
 
     sources: list[StreamSource] = [
         # =====================================================================
-        # PILAR 1: CÓDIGO POLIGLOTA TOTAL (26.0%) — 32+ linguagens + DevOps/IaC
+        # PILAR 1: CÓDIGO POLIGLOTA TOTAL (26.0%) — ~1,4T+ tokens (42+ langs + Nemotron + UltraData + DevOps)
         # =====================================================================
-        # Família 1A: Sistemas, Baixo Nível & Hardware RTL (6.5%)
-        StreamSource("gh25_rust", gh, "rust", weight=1.40, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="rust", is_code=True),
-        StreamSource("gh25_cpp", gh, "cpp", weight=1.30, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="cpp", is_code=True),
-        StreamSource("gh25_c", gh, "c", weight=1.10, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="c", is_code=True),
-        StreamSource("gh25_go", gh, "go", weight=1.20, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="go", is_code=True),
-        StreamSource("gh25_zig", gh, "zig", weight=0.45, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="zig", is_code=True),
-        StreamSource("gh25_assembly", gh, "assembly", weight=0.35, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="assembly", is_code=True),
-        StreamSource("gh25_systemverilog", gh, "systemverilog", weight=0.35, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="systemverilog", is_code=True),
-        StreamSource("gh25_verilog", gh, "verilog", weight=0.35, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="verilog", is_code=True),
-        # Família 1B: Web & Full-Stack Moderno (6.0%)
-        StreamSource("gh25_typescript", gh, "typescript", weight=2.00, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="typescript", is_code=True),
-        StreamSource("gh25_javascript", gh, "javascript", weight=1.60, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="javascript", is_code=True),
-        StreamSource("gh25_html", gh, "html", weight=0.70, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="html", is_code=True),
-        StreamSource("gh25_css", gh, "css", weight=0.70, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="css", is_code=True),
-        StreamSource("gh25_vue", gh, "vue", weight=0.50, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="vue", is_code=True),
-        StreamSource("gh25_svelte", gh, "svelte", weight=0.50, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="svelte", is_code=True),
-        # Família 1C: Enterprise, Backend & Mobile (5.5%)
-        StreamSource("gh25_java", gh, "java", weight=1.30, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="java", is_code=True),
-        StreamSource("gh25_csharp", gh, "csharp", weight=1.10, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="csharp", is_code=True),
-        StreamSource("gh25_kotlin", gh, "kotlin", weight=0.85, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="kotlin", is_code=True),
-        StreamSource("gh25_swift", gh, "swift", weight=0.75, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="swift", is_code=True),
-        StreamSource("gh25_dart", gh, "dart", weight=0.55, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="dart", is_code=True),
-        StreamSource("gh25_php", gh, "php", weight=0.50, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="php", is_code=True),
-        StreamSource("gh25_ruby", gh, "ruby", weight=0.45, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="ruby", is_code=True),
-        # Família 1D: Dados, Funcional, Scripting & Smart Contracts (4.5%)
-        StreamSource("gh25_python", gh, "python", weight=1.40, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="python", is_code=True),
-        StreamSource("gh25_sql", gh, "sql", weight=0.70, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="sql", is_code=True),
-        StreamSource("gh25_scala", gh, "scala", weight=0.40, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="scala", is_code=True),
-        StreamSource("gh25_haskell", gh, "haskell", weight=0.35, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="haskell", is_code=True),
-        StreamSource("gh25_elixir", gh, "elixir", weight=0.35, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="elixir", is_code=True),
-        StreamSource("gh25_julia", gh, "julia", weight=0.30, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="julia", is_code=True),
-        StreamSource("gh25_r", gh, "r", weight=0.25, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="r", is_code=True),
-        StreamSource("gh25_lua", gh, "lua", weight=0.25, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="lua", is_code=True),
-        StreamSource("gh25_solidity", gh, "solidity", weight=0.20, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="solidity", is_code=True),
-        StreamSource("gh25_ocaml", gh, "ocaml", weight=0.15, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="ocaml", is_code=True),
-        StreamSource("gh25_clojure", gh, "clojure", weight=0.15, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="clojure", is_code=True),
-        # Família 1E: Infra, Build, Shell & DevOps / IaC (3.5%)
-        StreamSource("gh25_shell", gh, "shell", weight=0.60, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=True, lang_tag="shell", is_code=True),
-        StreamSource("gh25_dockerfile", gh, "dockerfile", weight=0.40, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=True, lang_tag="dockerfile", is_code=True),
-        StreamSource("gh25_yaml", gh, "yaml", weight=0.35, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=False, lang_tag="yaml", is_code=True),
-        StreamSource("gh25_makefile", gh, "makefile", weight=0.30, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=False, lang_tag="makefile", is_code=True),
-        StreamSource("gh25_powershell", gh, "powershell", weight=0.25, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=True, lang_tag="powershell", is_code=True),
-        StreamSource("gh25_toml", gh, "toml", weight=0.20, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=False, lang_tag="toml", is_code=True),
-        StreamSource("devops_terraform", devops_repo, "terraform_module", weight=0.35, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="terraform", is_code=True),
-        StreamSource("devops_helm", devops_repo, "helm_chart", weight=0.30, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="helm", is_code=True),
-        StreamSource("devops_compose", devops_repo, "compose", weight=0.25, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="docker-compose", is_code=True),
-        StreamSource("devops_ansible", devops_repo, "ansible_role", weight=0.20, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="ansible", is_code=True),
+        # Família 1A: Sistemas, Baixo Nível & Hardware RTL (6.30%)
+        StreamSource("gh25_rust", gh, "rust", weight=1.00, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="rust", is_code=True),
+        StreamSource("gh25_cpp", gh, "cpp", weight=0.95, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="cpp", is_code=True),
+        StreamSource("gh25_c", gh, "c", weight=0.85, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="c", is_code=True),
+        StreamSource("gh25_go", gh, "go", weight=0.90, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="go", is_code=True),
+        StreamSource("gh25_zig", gh, "zig", weight=0.35, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="zig", is_code=True),
+        StreamSource("gh25_assembly", gh, "assembly", weight=0.30, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="assembly", is_code=True),
+        StreamSource("gh25_systemverilog", gh, "systemverilog", weight=0.25, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="systemverilog", is_code=True),
+        StreamSource("gh25_verilog", gh, "verilog", weight=0.25, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="verilog", is_code=True),
+        StreamSource("gh25_vhdl", gh, "vhdl", weight=0.15, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="vhdl", is_code=True),
+        StreamSource("gh25_nim", gh, "nim", weight=0.15, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="nim", is_code=True),
+        StreamSource("gh25_objective_c", gh, "objective_c", weight=0.10, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="objective-c", is_code=True),
+        StreamSource("gh25_objective_cpp", gh, "objective_cpp", weight=0.10, pillar="code_polyglot", family="code_systems", formatter="github_code", text_field="content", apply_fim=True, lang_tag="objective-cpp", is_code=True),
+        StreamSource("ud3_rust", ud3, "default", split="rust", weight=0.35, pillar="code_polyglot", family="code_systems", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="rust", is_code=True),
+        StreamSource("ud3_cpp", ud3, "default", split="cpp", weight=0.30, pillar="code_polyglot", family="code_systems", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="cpp", is_code=True),
+        StreamSource("ud3_go", ud3, "default", split="go", weight=0.30, pillar="code_polyglot", family="code_systems", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="go", is_code=True),
+        # Família 1B: Web & Full-Stack Moderno (5.00%)
+        StreamSource("gh25_typescript", gh, "typescript", weight=1.60, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="typescript", is_code=True),
+        StreamSource("gh25_javascript", gh, "javascript", weight=1.20, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="javascript", is_code=True),
+        StreamSource("gh25_html", gh, "html", weight=0.55, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="html", is_code=True),
+        StreamSource("gh25_css", gh, "css", weight=0.55, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="css", is_code=True),
+        StreamSource("gh25_vue", gh, "vue", weight=0.40, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="vue", is_code=True),
+        StreamSource("gh25_svelte", gh, "svelte", weight=0.40, pillar="code_polyglot", family="code_web", formatter="github_code", text_field="content", apply_fim=True, lang_tag="svelte", is_code=True),
+        StreamSource("ud3_javascript", ud3, "default", split="javascript", weight=0.30, pillar="code_polyglot", family="code_web", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="javascript", is_code=True),
+        # Família 1C: Enterprise, Backend & Mobile (4.90%)
+        StreamSource("gh25_java", gh, "java", weight=0.95, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="java", is_code=True),
+        StreamSource("gh25_csharp", gh, "csharp", weight=0.80, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="csharp", is_code=True),
+        StreamSource("gh25_kotlin", gh, "kotlin", weight=0.65, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="kotlin", is_code=True),
+        StreamSource("gh25_swift", gh, "swift", weight=0.60, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="swift", is_code=True),
+        StreamSource("gh25_dart", gh, "dart", weight=0.40, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="dart", is_code=True),
+        StreamSource("gh25_php", gh, "php", weight=0.35, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="php", is_code=True),
+        StreamSource("gh25_ruby", gh, "ruby", weight=0.30, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="ruby", is_code=True),
+        StreamSource("gh25_groovy", gh, "groovy", weight=0.10, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=True, lang_tag="groovy", is_code=True),
+        StreamSource("gh25_gradle", gh, "gradle", weight=0.10, pillar="code_polyglot", family="code_enterprise", formatter="github_code", text_field="content", apply_fim=False, lang_tag="gradle", is_code=True),
+        StreamSource("ud3_java", ud3, "default", split="java", weight=0.25, pillar="code_polyglot", family="code_enterprise", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="java", is_code=True),
+        StreamSource("ud3_csharp", ud3, "default", split="csharp", weight=0.20, pillar="code_polyglot", family="code_enterprise", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="csharp", is_code=True),
+        StreamSource("ud3_php", ud3, "default", split="php", weight=0.10, pillar="code_polyglot", family="code_enterprise", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="php", is_code=True),
+        StreamSource("ud3_ruby", ud3, "default", split="ruby", weight=0.10, pillar="code_polyglot", family="code_enterprise", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="ruby", is_code=True),
+        # Família 1D: Dados, Funcional, Scripting & Smart Contracts (4.00%)
+        StreamSource("gh25_python", gh, "python", weight=1.00, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="python", is_code=True),
+        StreamSource("gh25_sql", gh, "sql", weight=0.60, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="sql", is_code=True),
+        StreamSource("gh25_scala", gh, "scala", weight=0.30, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="scala", is_code=True),
+        StreamSource("gh25_haskell", gh, "haskell", weight=0.30, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="haskell", is_code=True),
+        StreamSource("gh25_elixir", gh, "elixir", weight=0.30, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="elixir", is_code=True),
+        StreamSource("gh25_julia", gh, "julia", weight=0.25, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="julia", is_code=True),
+        StreamSource("gh25_r", gh, "r", weight=0.15, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="r", is_code=True),
+        StreamSource("gh25_lua", gh, "lua", weight=0.20, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="lua", is_code=True),
+        StreamSource("gh25_solidity", gh, "solidity", weight=0.15, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="solidity", is_code=True),
+        StreamSource("gh25_ocaml", gh, "ocaml", weight=0.10, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="ocaml", is_code=True),
+        StreamSource("gh25_clojure", gh, "clojure", weight=0.10, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="clojure", is_code=True),
+        StreamSource("gh25_erlang", gh, "erlang", weight=0.10, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="erlang", is_code=True),
+        StreamSource("gh25_fsharp", gh, "fsharp", weight=0.10, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="fsharp", is_code=True),
+        StreamSource("gh25_crystal", gh, "crystal", weight=0.05, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="crystal", is_code=True),
+        StreamSource("gh25_perl", gh, "perl", weight=0.05, pillar="code_polyglot", family="code_data_fp", formatter="github_code", text_field="content", apply_fim=True, lang_tag="perl", is_code=True),
+        StreamSource("ud3_python", ud3, "default", split="python", weight=0.15, pillar="code_polyglot", family="code_data_fp", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="python", is_code=True),
+        StreamSource("ud3_r", ud3, "default", split="r", weight=0.10, pillar="code_polyglot", family="code_data_fp", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="r", is_code=True),
+        # Família 1E: Infra, Build, Shell & DevOps / IaC (3.00%)
+        StreamSource("gh25_shell", gh, "shell", weight=0.45, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=True, lang_tag="shell", is_code=True),
+        StreamSource("gh25_dockerfile", gh, "dockerfile", weight=0.30, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=True, lang_tag="dockerfile", is_code=True),
+        StreamSource("gh25_yaml", gh, "yaml", weight=0.25, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=False, lang_tag="yaml", is_code=True),
+        StreamSource("gh25_makefile", gh, "makefile", weight=0.25, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=False, lang_tag="makefile", is_code=True),
+        StreamSource("gh25_powershell", gh, "powershell", weight=0.20, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=True, lang_tag="powershell", is_code=True),
+        StreamSource("gh25_toml", gh, "toml", weight=0.15, pillar="code_polyglot", family="code_devops", formatter="github_code", text_field="content", apply_fim=False, lang_tag="toml", is_code=True),
+        StreamSource("devops_terraform", devops_repo, "terraform_module", weight=0.30, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="terraform", is_code=True),
+        StreamSource("devops_helm", devops_repo, "helm_chart", weight=0.25, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="helm", is_code=True),
+        StreamSource("devops_compose", devops_repo, "compose", weight=0.20, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="docker-compose", is_code=True),
+        StreamSource("devops_ansible", devops_repo, "ansible_role", weight=0.15, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="ansible", is_code=True),
         StreamSource("devops_k8s", devops_repo, "manifest_set", weight=0.15, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="kubernetes", is_code=True),
         StreamSource("devops_workflow", devops_repo, "workflow", weight=0.15, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="ci-cd", is_code=True),
+        StreamSource("devops_dockerfile", devops_repo, "dockerfile", weight=0.10, pillar="code_polyglot", family="code_devops", formatter="devops_unit", lang_tag="dockerfile", is_code=True),
+        StreamSource("ud3_shell", ud3, "default", split="shell", weight=0.10, pillar="code_polyglot", family="code_devops", formatter="nemotron_code", text_field="content", apply_fim=True, lang_tag="shell", is_code=True),
+        # Família 1F: Código Poliglota Massivo 2.5TB Nemotron (2.80%)
+        StreamSource("nemotron_code_v1", "jordangong/Nemotron-Pretraining-Code-v1-Real", "default", split="train", weight=2.80, pillar="code_polyglot", family="code_massive_polyglot", formatter="nemotron_code", text_field="content", apply_fim=True, is_code=True),
 
         # =====================================================================
-        # PILAR 2: ENGENHARIA DE SOFTWARE REAL (16.0%) — Arquitetura, PRs, Diffs, Segurança, DBA
+        # PILAR 2: ENGENHARIA DE SOFTWARE REAL (16.0%) — ~565B–600B tokens
         # =====================================================================
-        StreamSource("opc_fineweb_code", "OpenCoder-LLM/opc-fineweb-code-corpus", "default", weight=5.50, pillar="swe_engineering", family="swe_docs", formatter="plain_text", text_field="text", is_code=False),
-        StreamSource("opc_algo", "OpenCoder-LLM/opc-annealing-corpus", "algorithmic_corpus", weight=1.40, pillar="swe_engineering", family="swe_algo_code", formatter="plain_text", text_field="text", apply_fim=False, is_code=True),
-        StreamSource("opc_snippet", "OpenCoder-LLM/opc-annealing-corpus", "synthetic_code_snippet", weight=1.00, pillar="swe_engineering", family="swe_algo_code", formatter="plain_text", text_field="text", apply_fim=True, is_code=True),
-        StreamSource("opc_qa", "OpenCoder-LLM/opc-annealing-corpus", "synthetic_qa", weight=1.10, pillar="swe_engineering", family="swe_algo_code", formatter="plain_text", text_field="text", is_code=False),
-        StreamSource("swe_rebench_prs", "nebius/SWE-rebench-V2-PRs", "default", weight=1.40, pillar="swe_engineering", family="swe_prs_agents", formatter="swe_pr", is_code=True),
-        StreamSource("swe_smith_traj", "SWE-bench/SWE-smith-trajectories", "default", split="tool", weight=0.80, pillar="swe_engineering", family="swe_prs_agents", formatter="swe_trajectory", is_code=True),
-        StreamSource("codeforces_cot", "open-r1/codeforces-cots", "solutions_w_editorials_decontaminated", weight=0.60, pillar="swe_engineering", family="swe_prs_agents", formatter="codeforces_cot", is_code=True),
-        StreamSource("opc_mceval", "OpenCoder-LLM/opc-sft-stage2", "mceval_instruct", weight=0.35, pillar="swe_engineering", family="swe_prs_agents", formatter="opc_sft", is_code=True),
-        StreamSource("opc_package", "OpenCoder-LLM/opc-sft-stage2", "package_instruct", weight=0.35, pillar="swe_engineering", family="swe_prs_agents", formatter="opc_sft", is_code=True),
-        StreamSource("se_stackoverflow", se_repo, "stackoverflow.com", weight=0.70, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
-        StreamSource("se_softeng", se_repo, "softwareengineering.stackexchange.com", weight=0.45, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
-        StreamSource("se_crypto", se_repo, "crypto.stackexchange.com", weight=0.25, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
-        StreamSource("se_reveng", se_repo, "reverseengineering.stackexchange.com", weight=0.20, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
-        StreamSource("se_dba", se_repo, "dba.stackexchange.com", weight=0.40, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
-        StreamSource("se_serverfault", se_repo, "serverfault.com", weight=0.30, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
-        StreamSource("se_devops", se_repo, "devops.stackexchange.com", weight=0.25, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
-        StreamSource("se_cs", se_repo, "cs.stackexchange.com", weight=0.25, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
-        StreamSource("se_unix", se_repo, "unix.stackexchange.com", weight=0.20, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
-        StreamSource("se_codereview", se_repo, "codereview.stackexchange.com", weight=0.15, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
-        StreamSource("gretel_sql", "gretelai/synthetic_text_to_sql", "default", weight=0.35, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="text_to_sql", is_code=True),
+        # Família 2A: Docs, Issues, Compiladores LLVM IR & Arquitetura (5.20%)
+        StreamSource("opc_fineweb_code", "OpenCoder-LLM/opc-fineweb-code-corpus", "default", weight=3.20, pillar="swe_engineering", family="swe_docs", formatter="plain_text", text_field="text", is_code=False),
+        StreamSource("sc2_docs", sc2_extras, "documentation", weight=0.80, pillar="swe_engineering", family="swe_docs", formatter="plain_text", text_field="content", is_code=False),
+        StreamSource("sc2_issues", sc2_extras, "issues", weight=0.50, pillar="swe_engineering", family="swe_docs", formatter="plain_text", text_field="content", is_code=False),
+        StreamSource("sc2_ir_cpp", sc2_extras, "ir_cpp", weight=0.20, pillar="swe_engineering", family="swe_docs", formatter="plain_text", text_field="content", is_code=True),
+        StreamSource("sc2_ir_rust", sc2_extras, "ir_rust", weight=0.20, pillar="swe_engineering", family="swe_docs", formatter="plain_text", text_field="content", is_code=True),
+        StreamSource("sc2_ir_python", sc2_extras, "ir_python", weight=0.15, pillar="swe_engineering", family="swe_docs", formatter="plain_text", text_field="content", is_code=True),
+        StreamSource("sc2_ir_lowres", sc2_extras, "ir_low_resource", weight=0.15, pillar="swe_engineering", family="swe_docs", formatter="plain_text", text_field="content", is_code=True),
+        # Família 2B: Algoritmos, Raciocínio de Código & Verificação (3.30%)
+        StreamSource("opc_algo", "OpenCoder-LLM/opc-annealing-corpus", "algorithmic_corpus", weight=0.90, pillar="swe_engineering", family="swe_algo_code", formatter="plain_text", text_field="text", apply_fim=False, is_code=True),
+        StreamSource("opc_snippet", "OpenCoder-LLM/opc-annealing-corpus", "synthetic_code_snippet", weight=0.60, pillar="swe_engineering", family="swe_algo_code", formatter="plain_text", text_field="text", apply_fim=True, is_code=True),
+        StreamSource("opc_qa", "OpenCoder-LLM/opc-annealing-corpus", "synthetic_qa", weight=0.60, pillar="swe_engineering", family="swe_algo_code", formatter="plain_text", text_field="text", is_code=False),
+        StreamSource("nvidia_opencode_instruct", "nvidia/OpenCodeInstruct", "train", split="train", weight=0.45, pillar="swe_engineering", family="swe_algo_code", formatter="synthetic_code_cot", is_code=True),
+        StreamSource("nvidia_opencode_reasoning_0", "nvidia/OpenCodeReasoning", "split_0", split="split_0", weight=0.25, pillar="swe_engineering", family="swe_algo_code", formatter="synthetic_code_cot", is_code=True),
+        StreamSource("nvidia_opencode_reasoning_1", "nvidia/OpenCodeReasoning", "split_1", split="split_1", weight=0.20, pillar="swe_engineering", family="swe_algo_code", formatter="synthetic_code_cot", is_code=True),
+        StreamSource("prime_synthetic_1", "PrimeIntellect/SYNTHETIC-1", "default", split="train", weight=0.30, pillar="swe_engineering", family="swe_algo_code", formatter="synthetic_code_cot", is_code=True),
+        # Família 2C: 18M Pull Requests Reais + Trajetórias Agênticas SWE (4.00%)
+        StreamSource("swe_rebench_prs", "nebius/SWE-rebench-V2-PRs", "default", weight=0.70, pillar="swe_engineering", family="swe_prs_agents", formatter="swe_pr", is_code=True),
+        StreamSource("swe_smith_traj", "SWE-bench/SWE-smith-trajectories", "default", split="tool", weight=0.40, pillar="swe_engineering", family="swe_prs_agents", formatter="swe_trajectory", is_code=True),
+        StreamSource("codeforces_cot", "open-r1/codeforces-cots", "solutions_w_editorials_decontaminated", weight=0.40, pillar="swe_engineering", family="swe_prs_agents", formatter="codeforces_cot", is_code=True),
+        StreamSource("opc_mceval", "OpenCoder-LLM/opc-sft-stage2", "mceval_instruct", weight=0.25, pillar="swe_engineering", family="swe_prs_agents", formatter="opc_sft", is_code=True),
+        StreamSource("opc_package", "OpenCoder-LLM/opc-sft-stage2", "package_instruct", weight=0.25, pillar="swe_engineering", family="swe_prs_agents", formatter="opc_sft", is_code=True),
+        StreamSource("stack_v2_prs", "jordangong/the-stack-v2-pr-before-subsampling", "default", split="train", weight=1.40, pillar="swe_engineering", family="swe_prs_agents", formatter="stack_pr_render", is_code=True),
+        StreamSource("swe_leaderboard_multi", "nebius/SWE-rebench-leaderboard-trajectories", "multilingual_2026_07", split="train", weight=0.35, pillar="swe_engineering", family="swe_prs_agents", formatter="swe_trajectory", is_code=True),
+        StreamSource("swe_leaderboard_py", "nebius/SWE-rebench-leaderboard-trajectories", "python_spring2026", split="train", weight=0.15, pillar="swe_engineering", family="swe_prs_agents", formatter="swe_trajectory", is_code=True),
+        StreamSource("sc2_kaggle", sc2_extras, "kaggle", weight=0.10, pillar="swe_engineering", family="swe_prs_agents", formatter="plain_text", text_field="content", is_code=True),
+        # Família 2D: StackExchange 2025 Multilíngue & Eng. + SQL (3.50%)
+        StreamSource("se_stackoverflow", se_repo, "stackoverflow.com", weight=0.45, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_softeng", se_repo, "softwareengineering.stackexchange.com", weight=0.30, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_crypto", se_repo, "crypto.stackexchange.com", weight=0.15, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_reveng", se_repo, "reverseengineering.stackexchange.com", weight=0.15, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_dba", se_repo, "dba.stackexchange.com", weight=0.25, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_serverfault", se_repo, "serverfault.com", weight=0.20, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_devops", se_repo, "devops.stackexchange.com", weight=0.15, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_cs", se_repo, "cs.stackexchange.com", weight=0.15, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_unix", se_repo, "unix.stackexchange.com", weight=0.15, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_codereview", se_repo, "codereview.stackexchange.com", weight=0.10, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("gretel_sql", "gretelai/synthetic_text_to_sql", "default", weight=0.25, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="text_to_sql", is_code=True),
+        StreamSource("se_pt_so", se_repo, "pt.stackoverflow.com", weight=0.20, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md", lang_tag="pt"),
+        StreamSource("se_es_so", se_repo, "es.stackoverflow.com", weight=0.10, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md", lang_tag="es"),
+        StreamSource("se_ja_so", se_repo, "ja.stackoverflow.com", weight=0.10, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md", lang_tag="ja"),
+        StreamSource("se_ru_so", se_repo, "ru.stackoverflow.com", weight=0.10, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md", lang_tag="ru"),
+        StreamSource("se_ai", se_repo, "ai.stackexchange.com", weight=0.15, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_datascience", se_repo, "datascience.stackexchange.com", weight=0.15, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_electronics", se_repo, "electronics.stackexchange.com", weight=0.10, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_neteng", se_repo, "networkengineering.stackexchange.com", weight=0.10, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_langdev", se_repo, "langdev.stackexchange.com", weight=0.10, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
+        StreamSource("se_scicomp", se_repo, "scicomp.stackexchange.com", weight=0.10, pillar="swe_engineering", family="swe_stackexchange_sql", formatter="stackexchange_md"),
 
         # =====================================================================
-        # PILAR 3: MATEMÁTICA, CS & RACIOCÍNIO FORMAL (16.0%)
+        # PILAR 3: MATEMÁTICA, PROVAS FORMAIS & ARXIV (16.0%) — ~395B tokens
         # =====================================================================
-        StreamSource("finemath_4plus", "HuggingFaceTB/finemath", "finemath-4plus", weight=7.00, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text", min_int_score=4),
-        StreamSource("infiwebmath_4plus", "HuggingFaceTB/finemath", "infiwebmath-4plus", weight=5.00, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text", min_int_score=4),
-        StreamSource("open_web_math", "open-web-math/open-web-math", "default", weight=4.00, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text"),
+        # Família 3A: Matemática Web Curada & Algebraic Stack (11.50%)
+        StreamSource("finemath_4plus", "HuggingFaceTB/finemath", "finemath-4plus", weight=2.80, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text", min_int_score=4),
+        StreamSource("infiwebmath_4plus", "HuggingFaceTB/finemath", "infiwebmath-4plus", weight=2.00, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text", min_int_score=4),
+        StreamSource("open_web_math", "open-web-math/open-web-math", "default", weight=1.20, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text"),
+        StreamSource("megamath_web_pro", "OctoThinker/MegaMath-Web-Pro-Max", "default", weight=2.50, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text"),
+        StreamSource("finemath_3plus", "HuggingFaceTB/finemath", "finemath-3plus", weight=1.00, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text", min_int_score=3),
+        StreamSource("infiwebmath_3plus", "HuggingFaceTB/finemath", "infiwebmath-3plus", weight=0.80, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text", min_int_score=3),
+        StreamSource("opc_fineweb_math", "OpenCoder-LLM/opc-fineweb-math-corpus", "default", weight=0.50, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text"),
+        StreamSource("pp2_algebraic", "lehduong/proof-pile-2", "algebraic-stack", weight=0.70, pillar="math_logic", family="math_core", formatter="plain_text", text_field="text"),
+        # Família 3B: Raciocínio Matemático Olímpico CoT & Papers ArXiv LaTeX (4.50%)
+        StreamSource("nvidia_openmath_cot", "nvidia/OpenMathReasoning", "default", split="cot", weight=1.10, pillar="math_logic", family="math_reasoning_arxiv", formatter="math_cot"),
+        StreamSource("nvidia_openmath_tir", "nvidia/OpenMathReasoning", "default", split="tir", weight=0.70, pillar="math_logic", family="math_reasoning_arxiv", formatter="math_cot"),
+        StreamSource("nvidia_openmath_instruct2", "nvidia/OpenMathInstruct-2", "default", split="train", weight=0.70, pillar="math_logic", family="math_reasoning_arxiv", formatter="math_cot"),
+        StreamSource("arxiv_complete_tex", "secemp9/arxiv-complete", "paper_text", split="train", weight=1.20, pillar="math_logic", family="math_reasoning_arxiv", formatter="plain_text", text_field="text"),
+        StreamSource("pp2_arxiv", "lehduong/proof-pile-2", "arxiv", split="train", weight=0.80, pillar="math_logic", family="math_reasoning_arxiv", formatter="plain_text", text_field="text"),
 
         # =====================================================================
-        # PILAR 4: CONHECIMENTO GERAL, CIÊNCIA & EDUCAÇÃO EN (15.0%)
+        # PILAR 4: CONHECIMENTO GERAL, CIÊNCIA & PDFs EN (15.0%) — ~3,5T+ tokens
         # =====================================================================
-        StreamSource("fineweb_edu", "HuggingFaceFW/fineweb-edu", "default", weight=10.50, pillar="general_en", family="general_en", formatter="plain_text", text_field="text", min_int_score=3),
-        StreamSource("cosmopedia_v2", "HuggingFaceTB/smollm-corpus", "cosmopedia-v2", weight=4.50, pillar="general_en", family="general_en", formatter="plain_text", text_field="text"),
+        StreamSource("fineweb_edu", "HuggingFaceFW/fineweb-edu", "default", weight=6.50, pillar="general_en", family="general_en", formatter="plain_text", text_field="text", min_int_score=3),
+        StreamSource("cosmopedia_v2", "HuggingFaceTB/smollm-corpus", "cosmopedia-v2", weight=2.50, pillar="general_en", family="general_en", formatter="plain_text", text_field="text"),
+        StreamSource("finepdfs_edu_en", fpdf_edu, "eng_Latn", weight=2.20, pillar="general_en", family="general_en", formatter="plain_text", text_field="text"),
+        StreamSource("finepdfs_en", fpdf_all, "eng_Latn", weight=1.80, pillar="general_en", family="general_en", formatter="plain_text", text_field="text"),
+        StreamSource("dclm_dedup_en", "Zyphra/dclm-dedup", "default", weight=2.00, pillar="general_en", family="general_en", formatter="plain_text", text_field="text", min_lang_score=0.75),
 
         # =====================================================================
-        # PILAR 5: PORTUGUÊS NATIVO DE ELITE PT-BR / PT (12.0%)
+        # PILAR 5: PORTUGUÊS NATIVO DE ELITE PT-BR / PT (12.0%) — ~840B tokens estáveis
         # =====================================================================
-        StreamSource("fw2_por_Latn", fw2, "por_Latn", weight=12.00, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="pt"),
+        StreamSource("fw2_por_Latn", fw2, "por_Latn", weight=3.20, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="pt"),
+        StreamSource("gigaverbo_v2_high", gv2, "edu_high", weight=2.20, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", lang_tag="pt"),
+        StreamSource("gigaverbo_v2_med", gv2, "edu_medium", weight=1.80, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", lang_tag="pt"),
+        StreamSource("gigaverbo_v2_low", gv2, "edu_low", weight=0.80, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", lang_tag="pt"),
+        StreamSource("gigaverbo_v2_synth", "Polygl0t/gigaverbo-v2-synth", "default", weight=0.90, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", lang_tag="pt"),
+        StreamSource("gigaverbo_v1", "TucanoBR/GigaVerbo", "default", weight=0.90, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", lang_tag="pt"),
+        StreamSource("finepdfs_edu_pt", fpdf_edu, "por_Latn", weight=0.90, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", lang_tag="pt"),
+        StreamSource("finepdfs_pt", fpdf_all, "por_Latn", weight=0.70, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", lang_tag="pt"),
+        StreamSource("brwac_pt", "eduagarcia/brwac", "default", weight=0.30, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text", lang_tag="pt"),
+        StreamSource("wiki_pt", "wikimedia/wikipedia", "20231101.pt", weight=0.30, pillar="ptbr", family="lang_pt", formatter="wiki_article", text_field="text", lang_tag="pt"),
 
         # =====================================================================
-        # PILAR 6: 9 PRINCIPAIS IDIOMAS GLOBAIS (15.0%)
+        # PILAR 6: 9 PRINCIPAIS IDIOMAS GLOBAIS (15.0%) — ~6,1T+ tokens (FineWeb-2 + FinePDFs-Edu)
         # =====================================================================
-        StreamSource("fw2_spa_Latn", fw2, "spa_Latn", weight=2.30, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="es"),
-        StreamSource("fw2_fra_Latn", fw2, "fra_Latn", weight=1.80, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="fr"),
-        StreamSource("fw2_deu_Latn", fw2, "deu_Latn", weight=1.80, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="de"),
-        StreamSource("fw2_ita_Latn", fw2, "ita_Latn", weight=1.40, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="it"),
-        StreamSource("fw2_cmn_Hani", fw2, "cmn_Hani", weight=2.10, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="zh"),
-        StreamSource("fw2_jpn_Jpan", fw2, "jpn_Jpan", weight=1.70, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ja"),
-        StreamSource("fw2_rus_Cyrl", fw2, "rus_Cyrl", weight=1.60, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ru"),
-        StreamSource("fw2_arb_Arab", fw2, "arb_Arab", weight=1.20, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ar"),
-        StreamSource("fw2_kor_Hang", fw2, "kor_Hang", weight=1.10, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ko"),
+        StreamSource("fw2_spa_Latn", fw2, "spa_Latn", weight=1.75, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="es"),
+        StreamSource("fw2_fra_Latn", fw2, "fra_Latn", weight=1.35, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="fr"),
+        StreamSource("fw2_deu_Latn", fw2, "deu_Latn", weight=1.35, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="de"),
+        StreamSource("fw2_ita_Latn", fw2, "ita_Latn", weight=1.05, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="it"),
+        StreamSource("finepdfs_edu_es", fpdf_edu, "spa_Latn", weight=0.55, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", lang_tag="es"),
+        StreamSource("finepdfs_edu_fr", fpdf_edu, "fra_Latn", weight=0.45, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", lang_tag="fr"),
+        StreamSource("finepdfs_edu_de", fpdf_edu, "deu_Latn", weight=0.45, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", lang_tag="de"),
+        StreamSource("finepdfs_edu_it", fpdf_edu, "ita_Latn", weight=0.35, pillar="world_languages", family="lang_world_latn", formatter="plain_text", text_field="text", lang_tag="it"),
+        StreamSource("fw2_cmn_Hani", fw2, "cmn_Hani", weight=1.60, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="zh"),
+        StreamSource("fw2_jpn_Jpan", fw2, "jpn_Jpan", weight=1.30, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ja"),
+        StreamSource("fw2_rus_Cyrl", fw2, "rus_Cyrl", weight=1.20, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ru"),
+        StreamSource("fw2_arb_Arab", fw2, "arb_Arab", weight=0.90, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ar"),
+        StreamSource("fw2_kor_Hang", fw2, "kor_Hang", weight=0.85, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", min_lang_score=0.75, lang_tag="ko"),
+        StreamSource("finepdfs_edu_zh", fpdf_edu, "cmn_Hani", weight=0.50, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", lang_tag="zh"),
+        StreamSource("finepdfs_edu_ja", fpdf_edu, "jpn_Jpan", weight=0.40, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", lang_tag="ja"),
+        StreamSource("finepdfs_edu_ru", fpdf_edu, "rus_Cyrl", weight=0.40, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", lang_tag="ru"),
+        StreamSource("finepdfs_edu_ar", fpdf_edu, "arb_Arab", weight=0.30, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", lang_tag="ar"),
+        StreamSource("finepdfs_edu_ko", fpdf_edu, "kor_Hang", weight=0.25, pillar="world_languages", family="lang_world_nonlatn", formatter="plain_text", text_field="text", lang_tag="ko"),
     ]
 
     key = preset.strip().lower()
@@ -327,12 +417,12 @@ def format_row_for_source(row: dict[str, Any], source: StreamSource) -> str | No
 
     fmt = source.formatter
 
-    if fmt == "github_code":
+    if fmt in ("github_code", "nemotron_code"):
         content = str(row.get(source.text_field) or row.get("content") or row.get("code") or "")
         if len(content) > 80_000 or not is_high_quality_code(content, min_chars=40, max_avg_line=220):
             return None
-        repo = str(row.get("repo_id") or row.get("repo_name") or "").strip()
-        fpath = str(row.get("file_path") or row.get("path") or "").strip()
+        repo = str(row.get("repo_id") or row.get("repo_name") or row.get("repo") or "").strip()
+        fpath = str(row.get("file_path") or row.get("path") or row.get("rel_path") or row.get("relative_path") or "").strip()
         lang = source.lang_tag or str(row.get("language") or "").strip()
         header_parts = []
         if repo:
@@ -344,6 +434,14 @@ def format_row_for_source(row: dict[str, Any], source: StreamSource) -> str | No
         if header_parts:
             return f"# {' | '.join(header_parts)}\n{content}"
         return content
+
+    if fmt == "stack_pr_render":
+        render = str(row.get("render") or "").strip()
+        if len(render) < 100 or len(render) > 60_000:
+            return None
+        guid = str(row.get("pull_request.guid") or row.get("repo") or "").strip()
+        header = f"# GitHub Pull Request | {guid}\n" if guid else "# GitHub Pull Request\n"
+        return header + render
 
     if fmt == "devops_unit":
         unit_type = str(row.get("unit_type") or source.lang_tag or "devops").strip()
@@ -398,11 +496,13 @@ def format_row_for_source(row: dict[str, Any], source: StreamSource) -> str | No
         resolved = row.get("resolved")
         if resolved is not None and str(resolved).strip().lower() not in ("true", "1", "yes"):
             return None
-        msgs = _parse_json_maybe(row.get("messages"))
+        msgs = _parse_json_maybe(row.get("messages") if row.get("messages") is not None else row.get("trajectory"))
         if not isinstance(msgs, list) or len(msgs) < 2:
             return None
-        inst_id = str(row.get("instance_id") or "").strip()
-        lines: list[str] = [f"# Autonomous SWE Trajectory | {inst_id}"] if inst_id else []
+        inst_id = str(row.get("instance_id") or row.get("repo") or "").strip()
+        lang_tag = str(row.get("programming_language") or "").strip()
+        title_suffix = f" | {lang_tag}" if lang_tag else ""
+        lines: list[str] = [f"# Autonomous SWE Trajectory | {inst_id}{title_suffix}"] if inst_id else []
         budget = 32_000
         used = 0
         for m in msgs:
@@ -418,7 +518,7 @@ def format_row_for_source(row: dict[str, Any], source: StreamSource) -> str | No
                 break
             lines.append(chunk)
             used += len(chunk)
-        patch = str(row.get("patch") or "").strip()
+        patch = str(row.get("patch") or row.get("model_patch") or "").strip()
         if patch and len(patch) <= 10_000:
             lines.append(f"## Final Verified Patch\n```diff\n{patch}\n```")
         if used < 120:
@@ -504,6 +604,38 @@ def format_row_for_source(row: dict[str, Any], source: StreamSource) -> str | No
         if not inst or not ans or len(ans) < 20:
             return None
         return f"# Engineering Task\n{inst[:6000]}\n\n## Solution\n{ans[:14000]}"
+
+    if fmt == "math_cot":
+        prob = str(row.get("problem") or row.get("question") or "").strip()
+        sol = str(row.get("generated_solution") or row.get("solution") or "").strip()
+        if not prob or not sol or len(sol) < 30:
+            return None
+        sol = _THINK_OPEN_RE.sub("<|thought|>", sol)
+        sol = _THINK_CLOSE_RE.sub("<|/thought|>", sol)
+        return f"# Mathematics Problem\n{prob[:6000]}\n\n## Reasoning & Solution\n{sol[:16000]}"
+
+    if fmt == "synthetic_code_cot":
+        avg_score = row.get("average_test_score")
+        if avg_score is not None and str(avg_score).strip() != "":
+            try:
+                if float(avg_score) < 1.0:
+                    return None
+            except (TypeError, ValueError):
+                pass
+        prompt = str(row.get("prompt") or row.get("input") or row.get("instruction") or "").strip()
+        ans = str(row.get("llm_response") or row.get("output") or row.get("gold_standard_solution") or "").strip()
+        if not prompt or not ans or len(ans) < 30:
+            return None
+        ans = _THINK_OPEN_RE.sub("<|thought|>", ans)
+        ans = _THINK_CLOSE_RE.sub("<|/thought|>", ans)
+        return f"# Software Engineering Reasoning Task\n{prompt[:6000]}\n\n## Solution\n{ans[:16000]}"
+
+    if fmt == "wiki_article":
+        title = str(row.get("title") or "").strip()
+        text = str(row.get("text") or "").strip()
+        if not is_clean_prose_text(text):
+            return None
+        return f"# {title}\n\n{text}" if title else text
 
     # Default: plain_text (fineweb-edu, cosmopedia-v2, finemath, open-web-math, fineweb-2, opc-fineweb-code, opc-annealing)
     text = str(row.get(source.text_field) or row.get("text") or row.get("content") or "").strip()
@@ -615,7 +747,13 @@ class PolyglotEngineeringStreamMixer:
 
         # Estado persistente por sub-fonte (sobrevive entre chunks e reinícios)
         self.source_states: dict[str, dict[str, Any]] = {
-            s.name: {"docs_consumed": 0, "tokens_produced": 0, "hf_state_dict": None, "epochs": 0}
+            s.name: {
+                "docs_consumed": 0,
+                "tokens_produced": 0,
+                "scheduling_baseline_tokens": 0,
+                "hf_state_dict": None,
+                "epochs": 0,
+            }
             for s in self.sources
         }
         self.chunk_index: int = 0
@@ -624,7 +762,7 @@ class PolyglotEngineeringStreamMixer:
 
     def export_state(self) -> dict[str, Any]:
         return {
-            "version": 1,
+            "version": 2,
             "seed": self.seed,
             "chunk_index": self.chunk_index,
             "total_tokens_built": self.total_tokens_built,
@@ -633,6 +771,7 @@ class PolyglotEngineeringStreamMixer:
                 name: {
                     "docs_consumed": int(st.get("docs_consumed", 0)),
                     "tokens_produced": int(st.get("tokens_produced", 0)),
+                    "scheduling_baseline_tokens": int(st.get("scheduling_baseline_tokens", 0)),
                     "epochs": int(st.get("epochs", 0)),
                     "hf_state_dict": copy.deepcopy(st.get("hf_state_dict")),
                 }
@@ -649,14 +788,38 @@ class PolyglotEngineeringStreamMixer:
             str(k): int(v) for k, v in (state.get("tokens_by_pillar_total") or {}).items()
         }
         saved_sources = state.get("source_states") or {}
+        restored_names: set[str] = set()
         for name, st in saved_sources.items():
             if name in self.source_states and isinstance(st, dict):
                 self.source_states[name] = {
                     "docs_consumed": int(st.get("docs_consumed", 0)),
                     "tokens_produced": int(st.get("tokens_produced", 0)),
+                    "scheduling_baseline_tokens": int(st.get("scheduling_baseline_tokens", 0)),
                     "epochs": int(st.get("epochs", 0)),
                     "hf_state_dict": copy.deepcopy(st.get("hf_state_dict")),
                 }
+                restored_names.add(name)
+
+        # Hot-Upgrade suave: sincroniza fontes recém-adicionadas com a média de ratio das irmãs existentes
+        # para que entrem na rotação equilibradas sem monopolizar chunks nem causar choque de distribuição.
+        if restored_names and len(restored_names) < len(self.sources):
+            family_ratios: dict[str, list[float]] = {}
+            all_ratios: list[float] = []
+            for name in restored_names:
+                src = self.sources_by_name[name]
+                st = self.source_states[name]
+                eff = float(st["tokens_produced"]) + float(st["scheduling_baseline_tokens"])
+                r = eff / max(1e-6, src.weight)
+                family_ratios.setdefault(src.family, []).append(r)
+                all_ratios.append(r)
+
+            global_avg = (sum(all_ratios) / len(all_ratios)) if all_ratios else 0.0
+            for src in self.sources:
+                if src.name in restored_names:
+                    continue
+                fam_list = family_ratios.get(src.family)
+                ref_ratio = (sum(fam_list) / len(fam_list)) if fam_list else global_avg
+                self.source_states[src.name]["scheduling_baseline_tokens"] = int(round(ref_ratio * src.weight))
 
     def select_active_sources_for_chunk(self, chunk_idx: int) -> list[tuple[StreamSource, float]]:
         """Seleciona até `max_open_streams` fontes mantendo a proporção exata de cada família/pilar.
@@ -706,10 +869,11 @@ class PolyglotEngineeringStreamMixer:
                     selected.append((s, s.weight))
                 continue
 
-            # Ordena pelo déficit relativo (tokens_produced / weight), com rotação determinística no desempate
+            # Ordena pelo déficit relativo ((tokens_produced + baseline) / weight), com rotação determinística no desempate
             def _deficit_key(pair: tuple[int, StreamSource]) -> tuple[float, int]:
                 idx, src = pair
-                produced = float(self.source_states[src.name].get("tokens_produced", 0))
+                st = self.source_states[src.name]
+                produced = float(st.get("tokens_produced", 0)) + float(st.get("scheduling_baseline_tokens", 0))
                 ratio = produced / max(1e-6, src.weight)
                 rotated_tie = (idx - chunk_idx) % len(items)
                 return (ratio, rotated_tie)
