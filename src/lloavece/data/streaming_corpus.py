@@ -364,7 +364,7 @@ def _parse_json_maybe(val: Any) -> Any:
 def is_clean_prose_text(
     text: str,
     min_chars: int = 120,
-    max_chars: int = 80_000,
+    max_chars: int = 500_000,
 ) -> bool:
     """Filtro universal Unicode (Latim, CJK, Cirílico, Árabe, Hangul) contra spam/boilerplate."""
     if not text:
@@ -373,20 +373,68 @@ def is_clean_prose_text(
     if n < min_chars or n > max_chars:
         return False
 
-    alnum = sum(1 for ch in text if ch.isalnum())
-    if (alnum / n) < 0.35:
+    # Em textos muito longos (PDFs, livros, papers ArXiv), avalia amostra representativa em O(1)
+    sample = (text[:16_000] + "\n" + text[-8_000:]) if n > 24_000 else text
+    sn = len(sample)
+
+    alnum = sum(1 for ch in sample if ch.isalnum())
+    if (alnum / sn) < 0.35:
         return False
 
-    url_count = text.count("http://") + text.count("https://")
-    if url_count > 25 and (url_count * 40) > n * 0.30:
+    url_count = sample.count("http://") + sample.count("https://")
+    if url_count > 25 and (url_count * 40) > sn * 0.30:
         return False
 
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in sample.splitlines() if ln.strip()]
     if len(lines) >= 12:
         unique_ratio = len(set(lines)) / len(lines)
         if unique_ratio < 0.45:
             return False
     return True
+
+
+def _extract_bounded_window(
+    text: str,
+    max_chars: int,
+    rng: random.Random,
+    *,
+    is_code: bool = False,
+) -> str:
+    """Recorta documentos muito longos (PDFs/ArXiv/livros) em janela limpa de até `max_chars`."""
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+
+    # Preserva cabeçalho de metadados (# Repo: ... | File: ... | Lang: ...) em código longo
+    prefix = ""
+    body = text
+    if is_code and text.startswith("# "):
+        nl = text.find("\n")
+        if 0 < nl < 256:
+            prefix = text[: nl + 1]
+            body = text[nl + 1 :]
+            max_chars = max(256, max_chars - len(prefix))
+            if len(body) <= max_chars:
+                return prefix + body
+
+    # 50% início do documento (título/abstract/imports), 50% janela aleatória em fronteira de parágrafo/linha
+    if rng.random() < 0.5:
+        start = 0
+    else:
+        max_start = max(0, len(body) - max_chars)
+        raw_start = rng.randint(0, max_start)
+        para_break = body.find("\n\n", raw_start, min(len(body), raw_start + 2000))
+        if para_break != -1 and (para_break + 2) < len(body) - 256:
+            start = para_break + 2
+        else:
+            line_break = body.find("\n", raw_start, min(len(body), raw_start + 800))
+            start = (line_break + 1) if (line_break != -1 and (line_break + 1) < len(body) - 256) else raw_start
+
+    chunk = body[start : start + max_chars]
+    # Fecha em limite limpo de linha quando possível
+    last_nl = chunk.rfind("\n")
+    if last_nl > int(len(chunk) * 0.85):
+        chunk = chunk[:last_nl]
+    return prefix + chunk.strip()
 
 
 def format_row_for_source(row: dict[str, Any], source: StreamSource) -> str | None:
@@ -496,28 +544,81 @@ def format_row_for_source(row: dict[str, Any], source: StreamSource) -> str | No
         resolved = row.get("resolved")
         if resolved is not None and str(resolved).strip().lower() not in ("true", "1", "yes"):
             return None
-        msgs = _parse_json_maybe(row.get("messages") if row.get("messages") is not None else row.get("trajectory"))
-        if not isinstance(msgs, list) or len(msgs) < 2:
-            return None
+        raw_traj = _parse_json_maybe(row.get("messages") if row.get("messages") is not None else row.get("trajectory"))
         inst_id = str(row.get("instance_id") or row.get("repo") or "").strip()
         lang_tag = str(row.get("programming_language") or "").strip()
         title_suffix = f" | {lang_tag}" if lang_tag else ""
         lines: list[str] = [f"# Autonomous SWE Trajectory | {inst_id}{title_suffix}"] if inst_id else []
         budget = 32_000
         used = 0
-        for m in msgs:
-            if not isinstance(m, dict):
-                continue
-            role = str(m.get("role") or "user").strip().lower()
-            content = str(m.get("content") or "").strip()
-            if not content or role == "system":
-                continue
-            tag = "<|assistant|>" if role == "assistant" else ("<|tool_result|>" if role == "tool" else "<|user|>")
-            chunk = f"{tag}\n{content[:6000]}"
-            if used + len(chunk) > budget:
-                break
-            lines.append(chunk)
-            used += len(chunk)
+
+        if isinstance(raw_traj, list) and len(raw_traj) >= 2:
+            for m in raw_traj:
+                if not isinstance(m, dict):
+                    continue
+                role = str(m.get("role") or "user").strip().lower()
+                content = str(m.get("content") or "").strip()
+                if not content or role == "system":
+                    continue
+                tag = "<|assistant|>" if role == "assistant" else ("<|tool_result|>" if role == "tool" else "<|user|>")
+                chunk = f"{tag}\n{content[:6000]}"
+                if used + len(chunk) > budget:
+                    break
+                lines.append(chunk)
+                used += len(chunk)
+        elif isinstance(raw_traj, dict):
+            # Schema estruturado do SWE-rebench-leaderboard-trajectories ({prompts: [...], events: [...]})
+            prompts_list = raw_traj.get("prompts")
+            if isinstance(prompts_list, list):
+                for p in prompts_list:
+                    if not isinstance(p, dict):
+                        continue
+                    role = str(p.get("role") or "user").strip().lower()
+                    content = str(p.get("content") or "").strip()
+                    if not content or role == "system":
+                        continue
+                    chunk = f"<|user|>\n{content[:6000]}"
+                    if used + len(chunk) <= budget:
+                        lines.append(chunk)
+                        used += len(chunk)
+
+            events_list = raw_traj.get("events")
+            if isinstance(events_list, list):
+                for ev in events_list:
+                    if not isinstance(ev, dict):
+                        continue
+                    ev_type = str(ev.get("type") or "").strip().lower()
+                    chunk = ""
+                    if ev_type in ("assistant_message", "final_message"):
+                        content = str(ev.get("content") or "").strip()
+                        if content:
+                            chunk = f"<|assistant|>\n{content[:4000]}"
+                    elif ev_type == "tool_call":
+                        tool_name = str(ev.get("tool") or "").strip()
+                        tool_in = ev.get("input")
+                        if tool_name:
+                            try:
+                                payload = json.dumps({"tool": tool_name, "input": tool_in}, ensure_ascii=False)
+                            except (TypeError, ValueError):
+                                payload = f"{tool_name}: {tool_in}"
+                            chunk = f"<|tool_call|>\n{payload[:2000]}"
+                    elif ev_type == "tool_result":
+                        content = str(ev.get("content") or "").strip()
+                        if content:
+                            chunk = f"<|tool_result|>\n{content[:3000]}"
+                    elif ev_type == "user_message":
+                        content = str(ev.get("content") or "").strip()
+                        if content:
+                            chunk = f"<|user|>\n{content[:4000]}"
+                    if not chunk:
+                        continue
+                    if used + len(chunk) > budget:
+                        break
+                    lines.append(chunk)
+                    used += len(chunk)
+        else:
+            return None
+
         patch = str(row.get("patch") or row.get("model_patch") or "").strip()
         if patch and len(patch) <= 10_000:
             lines.append(f"## Final Verified Patch\n```diff\n{patch}\n```")
@@ -733,6 +834,8 @@ class PolyglotEngineeringStreamMixer:
         dedup_max_items: int = 4_000_000,
         stream_factory: Callable[[StreamSource, dict[str, Any] | None], tuple[Any, Iterator[dict[str, Any]]]] | None = None,
         max_retries_per_source: int = 2,
+        max_doc_tokens: int = 8192,
+        max_consecutive_empty_per_source: int = 250,
     ) -> None:
         if not sources:
             raise ValueError("Lista de fontes não pode ser vazia.")
@@ -744,6 +847,8 @@ class PolyglotEngineeringStreamMixer:
         self.dedup = BoundedHashDedup(max_items=dedup_max_items)
         self.stream_factory = stream_factory or default_hf_stream_factory
         self.max_retries_per_source = max(1, int(max_retries_per_source))
+        self.max_doc_tokens = max(256, int(max_doc_tokens))
+        self.max_consecutive_empty_per_source = max(20, int(max_consecutive_empty_per_source))
 
         # Estado persistente por sub-fonte (sobrevive entre chunks e reinícios)
         self.source_states: dict[str, dict[str, Any]] = {
@@ -888,6 +993,57 @@ class PolyglotEngineeringStreamMixer:
 
         return selected
 
+    def _open_fallback_for_source(
+        self,
+        failed_src: StreamSource,
+        eff_w: float,
+        chunk_idx: int,
+        tried_names: set[str],
+        open_datasets: dict[str, Any],
+        open_iters: dict[str, Iterator[dict[str, Any]]],
+        weights_map: dict[str, float],
+        failures: dict[str, int],
+        avg_doc_tokens: dict[str, float],
+        accept_rate: dict[str, float],
+        docs_accepted_by_source: dict[str, int],
+        consecutive_empty: dict[str, int],
+    ) -> str | None:
+        """Substitui uma fonte que falhou por uma irmã da mesma família (ou mesmo pilar) herdando o peso."""
+        same_family = [s for s in self.sources if s.family == failed_src.family and s.name not in tried_names]
+        same_pillar = [
+            s for s in self.sources if s.pillar == failed_src.pillar and s.family != failed_src.family and s.name not in tried_names
+        ]
+
+        def _rank_candidates(items: list[StreamSource]) -> list[StreamSource]:
+            def _key(pair: tuple[int, StreamSource]) -> tuple[float, int]:
+                idx, src = pair
+                st = self.source_states[src.name]
+                produced = float(st.get("tokens_produced", 0)) + float(st.get("scheduling_baseline_tokens", 0))
+                return (produced / max(1e-6, src.weight), (idx - chunk_idx) % max(1, len(items)))
+
+            return [s for _, s in sorted(enumerate(items), key=_key)]
+
+        for cand in _rank_candidates(same_family) + _rank_candidates(same_pillar):
+            tried_names.add(cand.name)
+            try:
+                ds_obj, it = self.stream_factory(cand, self.source_states[cand.name])
+                open_datasets[cand.name] = ds_obj
+                open_iters[cand.name] = it
+                weights_map[cand.name] = eff_w
+                failures[cand.name] = 0
+                avg_doc_tokens[cand.name] = 1000.0
+                accept_rate[cand.name] = 0.85
+                docs_accepted_by_source[cand.name] = 0
+                consecutive_empty[cand.name] = 0
+                print(
+                    f"[Stream] Fallback ativado: '{cand.name}' assumiu peso {eff_w:.2f} de '{failed_src.name}' ({failed_src.pillar})",
+                    flush=True,
+                )
+                return cand.name
+            except Exception as exc:
+                print(f"[Stream] Aviso: fallback '{cand.name}' também falhou: {exc}", flush=True)
+        return None
+
     def build_chunk(
         self,
         tokenizer: CodeTokenizer,
@@ -896,7 +1052,7 @@ class PolyglotEngineeringStreamMixer:
         target_tokens: int = 25_000_000,
         flush_every_tokens: int = 500_000,
     ) -> ChunkBuildStats:
-        """Consome os streams ativos e grava um arquivo `.bin` memmap de `target_tokens` tokens."""
+        """Consome os streams ativos com orçamento EXATO de tokens por fonte/pilar e grava `.bin` memmap."""
         t0 = time.monotonic()
         chunk_idx = self.chunk_index
         rng = random.Random(self.seed + chunk_idx * 100_003)
@@ -908,11 +1064,16 @@ class PolyglotEngineeringStreamMixer:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
 
-        # Abre conexões somente das fontes selecionadas neste chunk
+        # Abre conexões somente das fontes selecionadas neste chunk (com fallback por família/pilar)
         open_datasets: dict[str, Any] = {}
         open_iters: dict[str, Iterator[dict[str, Any]]] = {}
         weights_map: dict[str, float] = {}
         failures: dict[str, int] = {}
+        avg_doc_tokens: dict[str, float] = {}
+        accept_rate: dict[str, float] = {}
+        docs_accepted_by_source: dict[str, int] = {}
+        consecutive_empty: dict[str, int] = {}
+        tried_names: set[str] = {src.name for src, _ in active_pairs}
 
         for src, eff_w in active_pairs:
             try:
@@ -921,8 +1082,26 @@ class PolyglotEngineeringStreamMixer:
                 open_iters[src.name] = it
                 weights_map[src.name] = eff_w
                 failures[src.name] = 0
+                avg_doc_tokens[src.name] = 1000.0
+                accept_rate[src.name] = 0.85
+                docs_accepted_by_source[src.name] = 0
+                consecutive_empty[src.name] = 0
             except Exception as exc:
                 print(f"[Stream] Aviso: falha ao abrir '{src.name}' ({src.repo_id}:{src.config}): {exc}", flush=True)
+                self._open_fallback_for_source(
+                    src,
+                    eff_w,
+                    chunk_idx,
+                    tried_names,
+                    open_datasets,
+                    open_iters,
+                    weights_map,
+                    failures,
+                    avg_doc_tokens,
+                    accept_rate,
+                    docs_accepted_by_source,
+                    consecutive_empty,
+                )
 
         if not open_iters:
             raise RuntimeError("Nenhuma fonte de streaming pôde ser aberta para construir o chunk.")
@@ -935,16 +1114,88 @@ class PolyglotEngineeringStreamMixer:
         docs_contaminated = 0
         tokens_by_pillar: dict[str, int] = {}
         tokens_by_source: dict[str, int] = {}
+        budget_offset: dict[str, int] = {}
+        dead_tokens = 0
         max_empty_pulls = max(5_000, len(open_iters) * 500)
         empty_pulls = 0
+
+        def _retire_source(name: str, reason: str) -> None:
+            nonlocal dead_tokens
+            src_dead = self.sources_by_name[name]
+            eff_w_dead = weights_map.pop(name, 0.0)
+            produced_slot = tokens_by_source.get(name, 0) + budget_offset.pop(name, 0)
+            # Salva cursor se o dataset ainda existir antes de remover
+            ds_obj_dead = open_datasets.pop(name, None)
+            open_iters.pop(name, None)
+            if ds_obj_dead is not None and hasattr(ds_obj_dead, "state_dict"):
+                try:
+                    sd_dead = ds_obj_dead.state_dict()
+                    json.dumps(sd_dead)
+                    self.source_states[name]["hf_state_dict"] = sd_dead
+                except Exception:
+                    pass
+            print(f"[Stream] Removendo '{name}' deste chunk ({reason})", flush=True)
+            # Se ainda falta bastante do orçamento dessa fonte, tenta fallback na mesma família/pilar
+            fb_name: str | None = None
+            if eff_w_dead > 0.0 and total_tokens < int(target_tokens * 0.95):
+                fb_name = self._open_fallback_for_source(
+                    src_dead,
+                    eff_w_dead,
+                    chunk_idx,
+                    tried_names,
+                    open_datasets,
+                    open_iters,
+                    weights_map,
+                    failures,
+                    avg_doc_tokens,
+                    accept_rate,
+                    docs_accepted_by_source,
+                    consecutive_empty,
+                )
+            if fb_name is not None:
+                # Fallback herda o que já foi cumprido no slot para fechar o pilar no alvo exato
+                budget_offset[fb_name] = produced_slot
+            else:
+                dead_tokens += produced_slot
 
         try:
             with tmp_path.open("wb") as f:
                 while total_tokens < target_tokens and open_iters:
-                    names = list(open_iters.keys())
-                    w_list = [weights_map[n] for n in names]
-                    chosen_name = rng.choices(names, weights=w_list, k=1)[0]
+                    # Exact Token-Budget Scheduling:
+                    # 1. Calcula o orçamento alvo de TOKENS de cada fonte ativa proporcional a weights_map[n].
+                    # 2. Fontes que já bateram seu orçamento de tokens saem do sorteio imediatamente (rem <= 0).
+                    # 3. Fontes ainda em déficit são sorteadas pelo número esperado de pulls restantes:
+                    #    rem_tokens / (avg_doc_tokens * accept_rate), mantendo distribuição uniforme ao longo do chunk
+                    #    mesmo misturando docs de 200 tokens (SQL/código) com PDFs/ArXiv de 8.192 tokens!
+                    active_names = list(open_iters.keys())
+                    active_w_sum = sum(weights_map[n] for n in active_names)
+                    remaining_chunk_budget = max(0.0, float(target_tokens - dead_tokens))
+
+                    cand_names: list[str] = []
+                    cand_weights: list[float] = []
+                    target_map: dict[str, float] = {}
+
+                    for n in active_names:
+                        target_n = remaining_chunk_budget * (weights_map[n] / max(1e-9, active_w_sum))
+                        target_map[n] = target_n
+                        slot_done = float(tokens_by_source.get(n, 0) + budget_offset.get(n, 0))
+                        rem_n = target_n - slot_done
+                        if rem_n > 0.0:
+                            est_tok_per_pull = max(64.0, avg_doc_tokens[n]) * max(0.05, accept_rate[n])
+                            cand_names.append(n)
+                            cand_weights.append(rem_n / est_tok_per_pull)
+
+                    if cand_names:
+                        chosen_name = rng.choices(cand_names, weights=cand_weights, k=1)[0]
+                    else:
+                        # Arredondamento no último documento do chunk: escolhe a fonte mais atrasada em tokens/peso
+                        chosen_name = min(
+                            active_names,
+                            key=lambda n: (tokens_by_source.get(n, 0) + budget_offset.get(n, 0)) / max(1e-9, weights_map[n]),
+                        )
+
                     src = self.sources_by_name[chosen_name]
+                    target_n_chosen = target_map[chosen_name]
 
                     try:
                         row = next(open_iters[chosen_name])
@@ -960,41 +1211,55 @@ class PolyglotEngineeringStreamMixer:
                             open_datasets[chosen_name] = ds_obj
                             open_iters[chosen_name] = it
                         except Exception as exc:
-                            print(f"[Stream] Encerrando '{chosen_name}' após fim de época: {exc}", flush=True)
-                            open_iters.pop(chosen_name, None)
-                            open_datasets.pop(chosen_name, None)
+                            _retire_source(chosen_name, f"fim de época sem reabertura: {exc}")
                         continue
                     except Exception as exc:
                         failures[chosen_name] += 1
                         if failures[chosen_name] > self.max_retries_per_source:
-                            print(f"[Stream] Removendo '{chosen_name}' deste chunk após falhas consecutivas: {exc}", flush=True)
-                            open_iters.pop(chosen_name, None)
-                            open_datasets.pop(chosen_name, None)
+                            _retire_source(chosen_name, f"falhas consecutivas: {exc}")
                         else:
                             time.sleep(min(2.0 * failures[chosen_name], 5.0))
                             try:
                                 ds_obj, it = self.stream_factory(src, self.source_states[chosen_name])
                                 open_datasets[chosen_name] = ds_obj
                                 open_iters[chosen_name] = it
-                            except Exception:
-                                open_iters.pop(chosen_name, None)
-                                open_datasets.pop(chosen_name, None)
+                            except Exception as reopen_exc:
+                                _retire_source(chosen_name, f"falha ao reconectar: {reopen_exc}")
                         continue
 
                     text = format_row_for_source(row, src)
                     if not text:
                         docs_filtered += 1
                         empty_pulls += 1
-                        if empty_pulls > max_empty_pulls and docs_accepted == 0:
+                        accept_rate[chosen_name] = 0.90 * accept_rate[chosen_name]
+                        consecutive_empty[chosen_name] += 1
+                        if consecutive_empty[chosen_name] >= self.max_consecutive_empty_per_source:
+                            _retire_source(
+                                chosen_name,
+                                f"{consecutive_empty[chosen_name]} linhas seguidas filtradas/vazias",
+                            )
+                        elif empty_pulls > max_empty_pulls and docs_accepted == 0:
                             break
                         continue
 
+                    # Cap por documento: 8192 tokens em produção (25M chunks) e <= 5% da cota da fonte em chunks menores
+                    doc_token_cap = min(self.max_doc_tokens, max(128, int(target_n_chosen * 0.05)))
+                    text = _extract_bounded_window(text, max_chars=doc_token_cap * 6, rng=rng, is_code=src.is_code)
+
                     if is_contaminated(text, extra_forbidden=self.extra_forbidden):
                         docs_contaminated += 1
+                        accept_rate[chosen_name] = 0.90 * accept_rate[chosen_name]
+                        consecutive_empty[chosen_name] += 1
+                        if consecutive_empty[chosen_name] >= self.max_consecutive_empty_per_source:
+                            _retire_source(chosen_name, "excesso consecutivo de docs contaminados")
                         continue
 
                     if self.dedup.is_duplicate(text):
                         docs_duplicate += 1
+                        accept_rate[chosen_name] = 0.90 * accept_rate[chosen_name]
+                        consecutive_empty[chosen_name] += 1
+                        if consecutive_empty[chosen_name] >= self.max_consecutive_empty_per_source:
+                            _retire_source(chosen_name, "excesso consecutivo de docs duplicados")
                         continue
 
                     if src.apply_fim:
@@ -1003,7 +1268,11 @@ class PolyglotEngineeringStreamMixer:
                     ids = tokenizer.encode(text, allow_special=True)
                     if not ids:
                         docs_filtered += 1
+                        accept_rate[chosen_name] = 0.90 * accept_rate[chosen_name]
+                        consecutive_empty[chosen_name] += 1
                         continue
+                    if len(ids) > doc_token_cap:
+                        ids = ids[:doc_token_cap]
                     ids.append(eos)
 
                     n_tok = len(ids)
@@ -1011,6 +1280,13 @@ class PolyglotEngineeringStreamMixer:
                     total_tokens += n_tok
                     docs_accepted += 1
                     empty_pulls = 0
+                    consecutive_empty[chosen_name] = 0
+                    accept_rate[chosen_name] = 0.90 * accept_rate[chosen_name] + 0.10
+                    if docs_accepted_by_source[chosen_name] == 0:
+                        avg_doc_tokens[chosen_name] = float(n_tok)
+                    else:
+                        avg_doc_tokens[chosen_name] = 0.85 * avg_doc_tokens[chosen_name] + 0.15 * float(n_tok)
+                    docs_accepted_by_source[chosen_name] += 1
 
                     tokens_by_pillar[src.pillar] = tokens_by_pillar.get(src.pillar, 0) + n_tok
                     tokens_by_source[chosen_name] = tokens_by_source.get(chosen_name, 0) + n_tok

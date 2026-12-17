@@ -666,3 +666,188 @@ def test_hardware_pretrain_profiles_and_polyglot_anchors() -> None:
         assert msgs[0]["role"] == "system"
         assert msgs[1]["role"] == "user" and msgs[1]["content"].strip()
         assert msgs[2]["role"] == "assistant" and msgs[2]["content"].strip()
+
+
+def test_swe_leaderboard_dict_trajectory_and_long_arxiv_docs() -> None:
+    # 1. Schema real do nebius/SWE-rebench-leaderboard-trajectories (JSON dict com prompts + events)
+    s_traj = StreamSource("swe_leaderboard_multi", "repo", "multilingual_2026_07", formatter="swe_trajectory", is_code=True)
+    import json as _json
+
+    traj_obj = {
+        "prompts": [
+            {"role": "system", "content": "You are an autonomous software engineer."},
+            {"role": "user", "content": "Fix back-navigation state leak in installer/tui.go when Pi-only mode is enabled."},
+        ],
+        "events": [
+            {"type": "tool_call", "tool": "Bash", "input": {"command": "go test ./internal/tui/..."}},
+            {"type": "tool_result", "content": "FAIL TestBackNavigation: expected ScreenAgents, got ScreenPersona"},
+            {"type": "assistant_message", "content": "Found the bug in model.go: previousScreen must skip ScreenPersona when piOnly is true."},
+            {"type": "final_message", "content": "Applied the fix and verified all Go unit tests pass."},
+        ],
+    }
+    out = format_row_for_source(
+        {
+            "instance_id": "Gentleman-Programming__gentle-ai-595",
+            "programming_language": "go",
+            "resolved": 1,
+            "trajectory": _json.dumps(traj_obj),
+            "model_patch": "diff --git a/internal/tui/model.go b/internal/tui/model.go\n+if m.piOnly { return ScreenAgents }",
+        },
+        s_traj,
+    )
+    assert out is not None
+    assert "<|user|>" in out
+    assert "<|tool_call|>" in out
+    assert "<|tool_result|>" in out
+    assert "<|assistant|>" in out
+    assert "## Final Verified Patch" in out
+
+    # 2. Paper ArXiv / PDF limpo com >120.000 caracteres agora é aceito (antes era rejeitado por max_chars=80K)
+    long_paper = "\n".join(
+        f"Theorem {i}: Let M be a smooth manifold with curvature tensor R_{i} satisfying the Bianchi identity in section {i}."
+        for i in range(1300)
+    )
+    assert len(long_paper) > 120_000
+    assert is_clean_prose_text(long_paper)
+    s_arxiv = StreamSource("arxiv_complete_tex", "repo", "paper_text", formatter="plain_text", text_field="text")
+    assert format_row_for_source({"text": long_paper}, s_arxiv) is not None
+
+
+def test_exact_token_budget_with_extreme_doc_length_disparity(tmp_path: Path) -> None:
+    """Garante equilíbrio exato dos 6 pilares mesmo com 100x de disparidade no tamanho dos docs e 80% de filtro."""
+    tok = _make_tiny_tokenizer()
+    sources = [
+        StreamSource("s_code", "mock", "rust", weight=26.0, pillar="code_polyglot", family="f_code", formatter="github_code", text_field="content", apply_fim=False, lang_tag="rust", is_code=True),
+        StreamSource("s_swe", "mock", "traj", weight=16.0, pillar="swe_engineering", family="f_swe", formatter="swe_trajectory", is_code=True),
+        StreamSource("s_math", "mock", "arxiv", weight=16.0, pillar="math_logic", family="f_math", formatter="plain_text", text_field="text"),
+        StreamSource("s_en", "mock", "en", weight=15.0, pillar="general_en", family="f_en", formatter="plain_text", text_field="text"),
+        StreamSource("s_pt", "mock", "pt", weight=12.0, pillar="ptbr", family="f_pt", formatter="plain_text", text_field="text"),
+        StreamSource("s_world", "mock", "ja", weight=15.0, pillar="world_languages", family="f_world", formatter="plain_text", text_field="text"),
+    ]
+
+    import json as _json
+
+    # Docs curtos (~80-150 tokens) para code, en e pt
+    code_rows = [
+        {"repo_id": f"org/r{i}", "file_path": f"src/f{i}.rs", "content": f"pub fn calc_{i}(x: i64) -> i64 {{\n    let y = x * {i + 3};\n    y + 7\n}}\n"}
+        for i in range(500)
+    ]
+    en_rows = [
+        {"text": f"Distributed storage article {i}: B-trees and write-ahead logging guarantee durable ACID transactions across replicas in modern databases."}
+        for i in range(500)
+    ]
+    pt_rows = [
+        {"text": f"Artigo técnico {i} em português sobre engenharia de compiladores, alocação de registradores e otimização de código de sistemas distribuídos."}
+        for i in range(500)
+    ]
+    # SWE com 80% de docs filtrados (resolved=0) e 20% aceitos (schema dict real)
+    swe_rows = []
+    for i in range(600):
+        swe_rows.append(
+            {
+                "instance_id": f"org__repo-{i}",
+                "programming_language": "go",
+                "resolved": 1 if (i % 5 == 0) else 0,
+                "trajectory": _json.dumps(
+                    {
+                        "prompts": [{"role": "user", "content": f"Resolve concurrency bug #{i} in worker pool scheduler."}],
+                        "events": [
+                            {"type": "tool_call", "tool": "Bash", "input": {"command": f"go test -race ./... # {i}"}},
+                            {"type": "tool_result", "content": f"DATA RACE detected on worker_{i}.go line {i + 10}"},
+                            {"type": "final_message", "content": f"Added mutex synchronization to worker_{i}.go and verified clean race test."},
+                        ],
+                    }
+                ),
+            }
+        )
+    # Math ArXiv GIGANTE (>110.000 chars cada doc!)
+    math_rows = [
+        {
+            "text": "\n".join(
+                f"Lemma {i}.{j}: Consider the spectral sequence E_{j} converging to cohomology H^{j}(X_{i}, Q) with exact differential d_{j}."
+                for j in range(950)
+            )
+        }
+        for i in range(20)
+    ]
+    # World Languages PDF GIGANTE (~15.000+ tokens/doc em caracteres CJK multi-byte!)
+    world_rows = [
+        {
+            "text": "\n".join(
+                f"第{i}章・第{j}節：分散システムと合意アルゴリズム（Raft・Paxos）の安全性と活性に関する形式的証明および耐障害性設計。"
+                for j in range(180)
+            )
+        }
+        for i in range(30)
+    ]
+
+    data_map = {
+        "s_code": code_rows,
+        "s_swe": swe_rows,
+        "s_math": math_rows,
+        "s_en": en_rows,
+        "s_pt": pt_rows,
+        "s_world": world_rows,
+    }
+
+    def factory(src: StreamSource, saved: dict[str, Any] | None) -> tuple[Any, Iterator[dict[str, Any]]]:
+        ds = _StatefulMockDataset(data_map[src.name])
+        if saved and saved.get("hf_state_dict"):
+            ds.load_state_dict(saved["hf_state_dict"])
+        return ds, iter(ds)
+
+    mixer = PolyglotEngineeringStreamMixer(sources, max_open_streams=18, seed=123, stream_factory=factory)
+    stats = mixer.build_chunk(tok, tmp_path / "balanced_chunk.bin", target_tokens=60_000)
+
+    assert len(stats.active_sources) == 6
+    expected = {
+        "code_polyglot": 26.0,
+        "swe_engineering": 16.0,
+        "math_logic": 16.0,
+        "general_en": 15.0,
+        "ptbr": 12.0,
+        "world_languages": 15.0,
+    }
+    for pillar, target_pct in expected.items():
+        actual_pct = stats.tokens_by_pillar.get(pillar, 0) / stats.total_tokens * 100.0
+        assert abs(actual_pct - target_pct) <= 2.5, (
+            f"Pilar '{pillar}' fora do alvo: obtido={actual_pct:.2f}% vs esperado={target_pct:.2f}%"
+        )
+
+
+def test_fallback_source_preserves_pillar_weight_on_failure(tmp_path: Path) -> None:
+    """Se uma fonte falhar ao abrir (ex.: HTTP 503), outra da mesma família assume o peso exato."""
+    tok = _make_tiny_tokenizer()
+    sources = [
+        StreamSource("broken_pt", "mock", "pt1", weight=30.0, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text"),
+        StreamSource("healthy_pt", "mock", "pt2", weight=20.0, pillar="ptbr", family="lang_pt", formatter="plain_text", text_field="text"),
+        StreamSource("healthy_en", "mock", "en1", weight=50.0, pillar="general_en", family="general_en", formatter="plain_text", text_field="text"),
+    ]
+
+    pt_rows = [
+        {"text": f"Texto educacional em português número {i} sobre bancos de dados, redes de computadores e sistemas operacionais modernos."}
+        for i in range(300)
+    ]
+    en_rows = [
+        {"text": f"Educational English article number {i} covering distributed consensus, compiler design, and memory safety in systems engineering."}
+        for i in range(300)
+    ]
+
+    def factory(src: StreamSource, saved: dict[str, Any] | None) -> tuple[Any, Iterator[dict[str, Any]]]:
+        if src.name == "broken_pt":
+            raise ConnectionError("Simulated HF HTTP 503")
+        ds = _StatefulMockDataset(pt_rows if src.name == "healthy_pt" else en_rows)
+        if saved and saved.get("hf_state_dict"):
+            ds.load_state_dict(saved["hf_state_dict"])
+        return ds, iter(ds)
+
+    # max_open_streams=2 garante 1 slot para lang_pt (tenta broken_pt primeiro) e 1 para general_en
+    mixer = PolyglotEngineeringStreamMixer(sources, max_open_streams=2, seed=7, stream_factory=factory)
+    stats = mixer.build_chunk(tok, tmp_path / "fallback_chunk.bin", target_tokens=20_000)
+
+    assert "healthy_pt" in stats.active_sources
+    assert "healthy_en" in stats.active_sources
+    pt_pct = stats.tokens_by_pillar.get("ptbr", 0) / stats.total_tokens * 100.0
+    en_pct = stats.tokens_by_pillar.get("general_en", 0) / stats.total_tokens * 100.0
+    assert abs(pt_pct - 50.0) <= 2.5, f"PT-BR após fallback fora do alvo: {pt_pct:.2f}%"
+    assert abs(en_pct - 50.0) <= 2.5, f"EN após fallback fora do alvo: {en_pct:.2f}%"

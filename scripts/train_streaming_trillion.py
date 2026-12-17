@@ -298,6 +298,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chunk-tokens", type=int, default=25_000_000)
     parser.add_argument("--eval-every-tokens", type=int, default=500_000_000)
     parser.add_argument("--max-open-streams", type=int, default=18)
+    parser.add_argument("--max-doc-tokens", type=int, default=8192, help="Teto de tokens por documento individual")
     parser.add_argument("--seq-len", type=int, default=0, help="0 = automático pelo perfil de hardware")
     parser.add_argument("--long-ctx-every", type=int, default=5, help="1 a cada N chunks treina em 8192 (0 desativa)")
     parser.add_argument("--lr", type=float, default=8.0e-5)
@@ -354,7 +355,7 @@ def main() -> None:
     print(
         f"================ LLOAVECE CONTINUOUS POLYGLOT ENGINE ================\n"
         f"Hardware : {profile.device_name} (perfil={profile.name}, workers={profile.num_workers})\n"
-        f"Preset   : {args.preset} | max_open_streams={args.max_open_streams} | seq_base={base_seq_len}\n"
+        f"Preset   : {args.preset} | max_open_streams={args.max_open_streams} | seq_base={base_seq_len} | max_doc_tokens={args.max_doc_tokens}\n"
         f"Meta     : {args.target_tokens:,} tokens | chunk={args.chunk_tokens:,} | marco={args.eval_every_tokens:,}\n"
         f"RAM Dir  : {chunk_dir} (prefetch_ahead={args.prefetch_ahead}, async_ckpt={not args.no_async_ckpt})\n"
         f"=====================================================================",
@@ -433,6 +434,7 @@ def main() -> None:
         max_open_streams=args.max_open_streams,
         seed=args.seed,
         extra_forbidden_names=forbidden_names,
+        max_doc_tokens=args.max_doc_tokens,
     )
     if state.get("mixer_state"):
         mixer.restore_state(state["mixer_state"])
