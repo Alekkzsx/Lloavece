@@ -851,3 +851,45 @@ def test_fallback_source_preserves_pillar_weight_on_failure(tmp_path: Path) -> N
     en_pct = stats.tokens_by_pillar.get("general_en", 0) / stats.total_tokens * 100.0
     assert abs(pt_pct - 50.0) <= 2.5, f"PT-BR após fallback fora do alvo: {pt_pct:.2f}%"
     assert abs(en_pct - 50.0) <= 2.5, f"EN após fallback fora do alvo: {en_pct:.2f}%"
+
+
+def test_smoke_batch_calling_pattern_matches_engine_signature(tmp_path: Path) -> None:
+    """Garante que a chamada em lotes de chat_prompts_batch no marco 500M bate com LloaveceEngine."""
+    from lloavece.prompts import CHAT_SYSTEM_PROMPT
+    from lloavece.runtime.engine import LloaveceEngine
+    from lloavece.train.export import export_model
+    from lloavece.train.trainer import save_checkpoint
+
+    tok = _make_tiny_tokenizer()
+    tok_path = tmp_path / "tokenizer.json"
+    tok.save(tok_path)
+
+    cfg = LloaveceConfig(
+        vocab_size=tok.vocab_size,
+        dim=32,
+        n_layers=1,
+        n_heads=2,
+        n_kv_heads=1,
+        hidden_dim=64,
+        max_seq_len=64,
+        use_moe=True,
+        n_routed_experts=2,
+        n_experts_per_tok=1,
+        expert_hidden_dim=32,
+    )
+    model = LloaveceModel(cfg)
+    ckpt_path = tmp_path / "m.pt"
+    opt = torch.optim.SGD(model.parameters(), lr=0.0)
+    save_checkpoint(ckpt_path, model, opt, step=1, loss=0.0, include_optimizer=False)
+
+    export_dir = tmp_path / "fp16"
+    export_model(ckpt_path, tok_path, export_dir, precision="fp16")
+    eng = LloaveceEngine(export_dir, device="cpu")
+
+    prompts = [
+        [{"role": "system", "content": CHAT_SYSTEM_PROMPT}, {"role": "user", "content": p}]
+        for _, p in POLYGLOT_MULTILINGUAL_SMOKE_PROMPTS[:3]
+    ]
+    grouped = eng.chat_prompts_batch(prompts, samples_per_prompt=1, max_new_tokens=8, temperature=0.0)
+    assert len(grouped) == 3
+    assert all(isinstance(g, list) and len(g) == 1 and isinstance(g[0], str) for g in grouped)

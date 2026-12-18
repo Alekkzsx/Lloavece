@@ -198,12 +198,16 @@ def _run_full_eval_and_smoke(
                 ]
                 for _, p in POLYGLOT_MULTILINGUAL_SMOKE_PROMPTS
             ]
-            replies = eng.chat_prompts_batch(
-                prompts,
-                max_new_tokens=128,
-                temperature=0.0,
-                batch_size=min(profile.eval_prompt_batch, 8),
-            )
+            smoke_bs = max(1, min(profile.eval_prompt_batch, 8))
+            replies: list[str] = []
+            for start in range(0, len(prompts), smoke_bs):
+                grouped = eng.chat_prompts_batch(
+                    prompts[start : start + smoke_bs],
+                    samples_per_prompt=1,
+                    max_new_tokens=128,
+                    temperature=0.0,
+                )
+                replies.extend((grp[0] if grp else "") for grp in grouped)
             for (tag, _), rep in zip(POLYGLOT_MULTILINGUAL_SMOKE_PROMPTS, replies):
                 smoke_outputs[tag] = rep.strip()[:350]
     finally:
